@@ -101,7 +101,8 @@ for m in sheet-tabs-plus sheet-pane-plus spaces-plus menu-plus files-plus change
 
 # The layout: clone main once, then point its blocks at the personal mods. A main-focus cloned
 # from a main older than the 0.1.19 sheet layout is rebuilt from the shipped main (the old one is
-# kept as main-focus.json.pre-sheet). The sidebar stays the shipped sheet-side.
+# kept as main-focus.json.pre-sheet). The sidebar's search and footer are the shipped sheet-side;
+# its Spaces and Agents lists are spaces-plus and agents-view.
 [ -f "$home/layouts/main-focus.json" ] || herdr-app do layout.clone '{"name":"main","as":"main-focus"}' >/dev/null
 python3 -I - "$home/layouts/main-focus.json" "$home/layouts/main.json" <<'EOF'
 import json, os, shutil, sys
@@ -121,6 +122,9 @@ def walk(node):
         content = node.get("content")
         if isinstance(content, dict) and content.get("mod") in swap:
             content["mod"] = swap[content["mod"]]
+        # The sheet sidebar's lists are your clones: spaces-plus (groups) and agents-view (group/sort).
+        if isinstance(content, dict) and content.get("mod") == "sheet-side" and node.get("id") in ("spaces", "agents"):
+            node["content"] = {"mod": "spaces-plus" if node["id"] == "spaces" else "agents-view"}
         # Files' full screen stretches the side panel over the whole window: no 900 px cap.
         if node.get("id") == "panel":
             node["max"] = 10000
