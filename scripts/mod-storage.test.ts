@@ -8,12 +8,14 @@ async function harness(mod: string, values: Record<string, string>) {
   const data = new Map(Object.entries(values));
   const globals = {
     View: class {}, props: () => ({}), spaces: () => [], ScrollHandle: { new: () => ({}) },
+    // The fork's tab bar and spaces also read shared state and the focused pane in init().
+    shared: () => null, setShared() {}, focused: () => null,
     localStorage: { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, value), removeItem: (key: string) => data.delete(key) },
   };
   const Mod = new Function(...Object.keys(globals), `${source}; return ${name};`)(...Object.values(globals));
   const view = new Mod();
   view.refreshMachines = () => {};
-  view.init({}, { timer: { every() {} } });
+  view.init({}, { timer: { every() {}, after() {} }, spawn() {}, notify() {} });
   return { view, data };
 }
 

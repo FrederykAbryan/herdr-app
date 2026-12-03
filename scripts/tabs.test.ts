@@ -37,13 +37,18 @@ const values: Record<string, unknown> = {
   panes: () => [], run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({}),
   window: () => null, shared: () => null, layout: () => null, settings: () => ({ zoom: 1 }),
   localStorage: { getItem: (key: string) => store[key] ?? null, setItem(key: string, value: string) { store[key] = value; } },
+  // The fork's tab bar (Run button, full screen, drag to join) imports these too.
+  focused: () => null, exec: async () => ({ code: 0, stdout: "", stderr: "" }), notify() {}, setShared() {},
+  discover: async () => null, current: () => null, runningTab: () => null, start: async () => {}, stopScript() {}, show() {},
 };
+// What init() needs from a live cx: its timers and spawn (none of them fire here).
+const cx = { timer: { every() {}, after() {} }, spawn() {}, notify() {} };
 const Tabs = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(values));
 
 let now = 1_000_000;
 function wheel() {
   const view = new Tabs();
-  view.init();
+  view.init({}, cx);
   // The mod is plain JS: its handler's shape is the documented ScrollWheelEvent listener.
   const handler = (view.render() as Element).calls.on_scroll_wheel[0] as Handler;
   return (y: number, touch_phase = "moved", lines?: number, ms = 8) => {

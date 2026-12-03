@@ -138,7 +138,8 @@ export default class Spaces extends View {
 
   checkNew(cx) {
     const pick = shared(PICK) ?? 0;
-    if (pick !== this.picked) { this.picked = pick; this.pickFolder(cx); }
+    // A request is a timestamp: 0 (none yet) never opens the picker, even before init() ran.
+    if (pick && pick !== this.picked) { this.picked = pick; this.pickFolder(cx); }
     const now = Date.now();
     const sp = spaces();
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
