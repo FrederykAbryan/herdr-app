@@ -49,11 +49,12 @@ export default class RunMenu extends View {
       list.push(div().id(`group-${g.name}`).px(8).pt(list.length ? 8 : 2).pb(3).text_size(10.5).font_semibold().text_color(t.dim).child(g.name.toUpperCase()));
       for (const c of g.items) list.push(row(c));
     }
-    return v_flex().id("run-menu").w(340).p(6).gap(2).text_size(12.5).text_color(t.foreground)
+    // Fill the popup (the tab bar sets its width): a fixed width wider than it was clipped on the right.
+    return v_flex().id("run-menu").w_full().p(6).gap(2).text_size(12.5).text_color(t.foreground)
       .child(h_flex().px(8).pt(2).pb(6).gap(6).items_center().text_size(11).text_color(t.dim).border_b(1).border_color(t.border)
         .child(div().flex_1().min_w(0).truncate().child(info.dir.split("/").pop()))
         .child(div().flex_none().text_color(t.foreground).child(info.kind)))
       .child(v_flex().id("run-list").max_h(380).overflow_y_scrollbar().gap(1).pt(2).children(list))
-      .child(div().px(8).pt(6).text_size(10.5).text_color(t.dim).child(`▷ runs ${chosen.text} · each command gets its own tab`));
+      .child(div().px(8).pt(6).truncate().text_size(10.5).text_color(t.dim).child(`▷ runs ${chosen.text} · each command gets its own tab`));
   }
 }

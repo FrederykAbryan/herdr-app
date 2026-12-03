@@ -6,7 +6,7 @@
 // scripts and the lockfile's package manager, Flutter, Django, Cargo and Go with theirs.
 //
 // Shared "run.state" = { [project folder]: { last: command id, tabs: { command id: tab id } } }.
-import { exec, readTextFile, shared, setShared, spaces, run } from "herdr";
+import { exec, readTextFile, shared, setShared, spaces, panes, run } from "herdr";
 
 export const RUN = "run.state";
 const MARKERS = ["artisan", "composer.json", "package.json", "pubspec.yaml", "manage.py", "Cargo.toml", "go.mod",
@@ -132,17 +132,25 @@ export function current(info) {
   return byId(info, last) ?? byId(info, info.first) ?? info.commands[0];
 }
 
-// The open tab a command runs in, or null.
-export function runningTab(info, c) {
+// The command's tab if it's still open (running or finished), or null.
+export function commandTab(info, c) {
   const id = entry(info.dir).tabs?.[c.id];
   return id && spaces().some((s) => s.tabs.some((t) => t.id === id)) ? id : null;
 }
 
-// Starts a command in a new tab named after it (restarting it if it's running) and shows it.
+// The command's tab while the command still runs, or null. The tab's shell stays open after the
+// command ends, so "running" means a terminal there has a program other than its shell in front.
+// panes() changes when that program does, so mods re-render without polling.
+export function runningTab(info, c) {
+  const id = commandTab(info, c);
+  return id && panes().some((p) => p.tab === id && p.terminal && p.program && !p.program.shell) ? id : null;
+}
+
+// Starts a command in a new tab named after it (replacing its old tab, running or not) and shows it.
 // The tab's shell stays open when the command ends, so its output can still be read.
 export async function start(info, c, space) {
-  const live = runningTab(info, c);
-  if (live) run("tab.close", { id: live, confirmed: true });
+  const old = commandTab(info, c);
+  if (old) run("tab.close", { id: old, confirmed: true });
   const args = { name: c.label.toLowerCase(), folder: info.dir, argv: c.argv };
   if (space) args.space = space;
   // Through the CLI: it prints the new tab's id, which run() doesn't return.
@@ -156,11 +164,11 @@ export async function start(info, c, space) {
 
 // Stops a command: closes its tab, which ends the terminal and everything it started.
 export function stop(info, c) {
-  const id = runningTab(info, c);
+  const id = commandTab(info, c);
   if (id) run("tab.close", { id, confirmed: true });
 }
 
 export function show(info, c) {
-  const id = runningTab(info, c);
+  const id = commandTab(info, c);
   if (id) run("tab.select", { id });
 }

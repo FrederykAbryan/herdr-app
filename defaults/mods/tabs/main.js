@@ -270,7 +270,7 @@ export default class Tabs extends View {
       .child(div().w(1).h(14).bg(t.border))
       .child(div().id("run-more").h_full().w(22).flex().items_center().justify_center().rounded(6).text_color(t.dim)
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop).tooltip(`${info?.kind ?? ""} commands`)
-        .on_click(() => openOverlay({ mod: "run-menu", kind: "popup", width: 320, props: { info, space: space?.id } }))
+        .on_click(() => openOverlay({ mod: "run-menu", kind: "popup", width: 360, props: { info, space: space?.id } }))
         .child(svg("mods/files/chevron-down.svg").size(12)));
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_mouse_move((e) => this.dragOut(e))
