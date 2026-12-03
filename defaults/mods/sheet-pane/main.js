@@ -1,6 +1,24 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home } from "herdr";
+import { panes, spaces, props, run, theme, home, openOverlay } from "herdr";
+
+// Fork additions (installed as sheet-pane-plus): an agent's conversation title after its name,
+// and the branch opens a switcher (the popup lives in mods/workspace-status-plus).
+const BRANCHES = "workspace-status-plus";
+
+// What an agent is working on: the title it gives its terminal (Claude Code sets the
+// conversation's topic), minus the status glyph or spinner in front ("✳ Fix login",
+// "⠋ - Thinking") and Codex's "[ ! ] " mark, as the Agents list does. Nothing when the title
+// only repeats the program, a folder or user@host.
+const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
+function session(p) {
+  if (!p.program?.agent) return "";
+  const live = clean(p.title);
+  const path = /^[~/]|^[A-Za-z]:\\/.test((p.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
+  const name = p.program?.name ?? "";
+  if (!live || path || live.includes("@") || live === name || live.toLowerCase() === p.program?.key?.toLowerCase()) return "";
+  return live;
+}
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -63,6 +81,13 @@ export default class Pane extends View {
     const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
     const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
     const st = p.status;
+    const topic = session(p);
+    const machine = spaces().find(s => s.id === p.space)?.machine ?? undefined;
+    const openBranches = (_e, cx) => {
+      cx.stop_propagation();
+      openOverlay({ mod: BRANCHES, kind: "popup", at: "pointer", width: 340, height: 360,
+        props: { branchMenu: true, folder: p.cwd, machine } });
+    };
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
@@ -81,7 +106,17 @@ export default class Pane extends View {
         .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })
         .child(svg("mods/pane/unzoom.svg").size(12))
         .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
-      .child(div().flex_1().truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
+      .when(Boolean(topic), el => el
+        .child(div().flex_none().text_color(t.dim).child("›"))
+        .child(div().id(`pane-topic-${pane}`).flex_initial().min_w(0).truncate().text_color(p.focused ? t.foreground : t.muted).tooltip(topic).child(topic)))
+      .child(h_flex().when(Boolean(topic), d => d.flex_initial().max_w(360)).when(!topic, d => d.flex_1()).min_w(0).gap(4).items_center().text_color(t.dim)
+        .child(div().flex_initial().min_w(0).truncate().child(folder(p.cwd)))
+        .when(Boolean(p.branch), el => el.child(div().flex_none().child("·"))
+          .child(div().id(`ph-branch-${pane}`).flex_none().max_w(200).truncate().px(5).mx(-1).rounded(5).cursor_pointer()
+            .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip("Switch branch")
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click(openBranches).child(p.branch))))
+      .when(Boolean(topic), el => el.child(div().flex_1()))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))

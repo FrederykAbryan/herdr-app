@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, agents, terminals, machines, exec, readTextFile, watchFolder, theme, settings, shared, setShared, openOverlay, home, run, pickFolder, notify } from "herdr";
+import { spaces, panes, focused, agents, terminals, machines, exec, readTextFile, watchFolder, theme, settings, shared, setShared, openOverlay, home, run, pickFolder, notify, props } from "herdr";
 import { typeIcon, folderIcon } from "./filetypes.js";
 
 function location() {
@@ -1686,7 +1686,9 @@ export default class Changes extends View {
       }
     }
     const empty = this.error || (this.loading ? "Loading changes…" : !this.root ? "No folder" : this.mode === "session" ? "This session hasn't changed anything yet" : "No changes");
-    const root = v_flex().id("changes").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13).track_focus(this.handle)
+    // bare: the sheet layout draws the panel's edge and background, so no card of our own.
+    const bare = props()?.bare === true;
+    const root = v_flex().id("changes").size_full().min_h(0).overflow_hidden().when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border)).text_color(t.foreground).text_size(13).track_focus(this.handle)
       .on_size_change((size, cx) => { if (Math.abs(size.height - this.panelH) > 1) { this.panelH = size.height; cx.notify(); } })
       // Dragging the line between the list and the diff: pressed on the line, moved anywhere.
       .on_mouse_move((e, cx) => {

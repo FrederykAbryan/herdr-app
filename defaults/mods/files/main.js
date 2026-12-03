@@ -2,7 +2,7 @@
 // preview turns into an editor with Edit: ctrl+s saves, refusing if the file changed on disk.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, layout, run, shared, setShared, openOverlay } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, layout, run, shared, setShared, openOverlay, props } from "herdr";
 import { typeIcon, folderIcon } from "./filetypes.js";
 
 const FT = "mods/files";
@@ -361,7 +361,9 @@ export default class Files extends View {
       .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
       .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")));
     const fileView = this.file ? this.fileView(t, dirty) : null;
-    return v_flex().id("files").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
+    // bare: the sheet layout draws the panel's edge and background, so no card of our own.
+    const bare = props()?.bare === true;
+    return v_flex().id("files").size_full().min_h(0).overflow_hidden().when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border)).text_color(t.foreground).text_size(13)
       .on_size_change((size, cx) => { if (Math.abs(size.width - this.width) > 1) { this.width = size.width; cx.notify(); } })
       // Dragging the line between the tree and the file: pressed on the line, moved anywhere.
       .on_mouse_move((e, cx) => {

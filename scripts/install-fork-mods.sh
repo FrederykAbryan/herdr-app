@@ -4,8 +4,10 @@
 #
 #   changes   -> changes-focus   Changes panel: session focus, staging, tree, generate, diffs
 #   agents    -> agents-view     Agents sidebar: group / sort / hide idle
-#   tabs      -> tabs-plus       Tab bar: grid layouts, full screen, Run button (package.json scripts)
-#   pane      -> pane-plus       pane header: an agent's conversation title next to its name
+#   sheet-tabs -> sheet-tabs-plus  the 0.1.19 sheet tab row + Run button, grid, full screen, drag to join
+#   sheet-pane -> sheet-pane-plus  the 0.1.19 pane header + the agent's conversation title, click the branch to switch
+#   tabs      -> tabs-plus       (old pill tab bar, kept for older layouts) grid, full screen, Run button
+#   pane      -> pane-plus       (old pane header, kept for older layouts) the agent's conversation title
 #   pane-grid -> pane-grid       the grid menu (new)
 #   tab-drag  -> tab-drag        a dragged tab: follows the pointer, reorders or joins tabs (new)
 #   file-menu -> file-menu       right-click on a file in Files/Changes: reveal, open, terminal, copy path (new)
@@ -14,7 +16,7 @@
 #   run-menu  -> run-menu       the Run button's script list (new)
 #   diff-view -> diff-view       side-by-side compare, opened from the Changes panel (new)
 #   git-graph -> git-graph       commit graph, opened from the Changes panel (new)
-#   workspace-status -> workspace-status-plus   status bar: click the branch to switch / create one
+#   workspace-status -> workspace-status-plus   the branch switcher popup (and the old status bar)
 #   spaces    -> spaces-plus     Spaces sidebar: groups (fold, drag in, right-click to move)
 #   files     -> files-plus      Files panel: Material file/folder icons, colorful previews (.env too), Edit / Save
 #   menu      -> menu-plus       space menu with Move to group / New group, the group menu
@@ -52,6 +54,13 @@ cp "$src"/tabs/scm-*.svg "$src"/tabs/run-*.svg "$src/tabs/run.js" "$src/tabs/COD
 clone pane pane-plus
 sed 's|mods/pane/|mods/pane-plus/|g' "$src/pane/main.js" > "$home/mods/pane-plus/main.js"
 
+clone sheet-tabs sheet-tabs-plus
+sed 's|mods/sheet-tabs/|mods/sheet-tabs-plus/|g' "$src/sheet-tabs/main.js" > "$home/mods/sheet-tabs-plus/main.js"
+cp "$src/sheet-tabs/sidebar.js" "$src/sheet-tabs/run.js" "$src"/sheet-tabs/*.svg "$src/sheet-tabs/CODICONS-LICENSE" "$home/mods/sheet-tabs-plus/"
+
+clone sheet-pane sheet-pane-plus
+cp "$src/sheet-pane/main.js" "$home/mods/sheet-pane-plus/main.js"
+
 mkdir -p "$home/mods/run-menu"
 cp "$src"/run-menu/* "$home/mods/run-menu/"
 
@@ -88,15 +97,25 @@ cp -r "$src/files/mi" "$home/mods/files-plus/"
 clone menu menu-plus
 sed 's|^const SELF = "menu";|const SELF = "menu-plus";|' "$src/menu/main.js" > "$home/mods/menu-plus/main.js"
 
-for m in spaces-plus menu-plus files-plus changes-focus agents-view tabs-plus tab-drag file-menu git-menu git-result pane-plus pane-grid run-menu diff-view git-graph workspace-status-plus; do herdr-app check "$home/mods/$m"; done
+for m in sheet-tabs-plus sheet-pane-plus spaces-plus menu-plus files-plus changes-focus agents-view tabs-plus tab-drag file-menu git-menu git-result pane-plus pane-grid run-menu diff-view git-graph workspace-status-plus; do herdr-app check "$home/mods/$m"; done
 
-# The layout: clone main once, then point its blocks at the personal mods.
+# The layout: clone main once, then point its blocks at the personal mods. A main-focus cloned
+# from a main older than the 0.1.19 sheet layout is rebuilt from the shipped main (the old one is
+# kept as main-focus.json.pre-sheet). The sidebar stays the shipped sheet-side.
 [ -f "$home/layouts/main-focus.json" ] || herdr-app do layout.clone '{"name":"main","as":"main-focus"}' >/dev/null
-python3 -I - "$home/layouts/main-focus.json" <<'EOF'
-import json, sys
-path = sys.argv[1]
-swap = {"changes": "changes-focus", "agents": "agents-view", "tabs": "tabs-plus", "pane": "pane-plus", "workspace-status": "workspace-status-plus", "spaces": "spaces-plus", "files": "files-plus"}
+python3 -I - "$home/layouts/main-focus.json" "$home/layouts/main.json" <<'EOF'
+import json, os, shutil, sys
+path, shipped = sys.argv[1], sys.argv[2]
+swap = {"changes": "changes-focus", "agents": "agents-view", "tabs": "tabs-plus", "pane": "pane-plus", "workspace-status": "workspace-status-plus", "spaces": "spaces-plus", "files": "files-plus",
+        "sheet-tabs": "sheet-tabs-plus", "sheet-pane": "sheet-pane-plus"}
 layout = json.load(open(path))
+if "sheet-tabs" not in open(shipped).read():
+    sys.exit("the shipped main layout has no sheet tabs: update Herdr to 0.1.19 or later first")
+if "sheet-tabs" not in json.dumps(layout):
+    if not os.path.exists(path + ".pre-sheet"):
+        shutil.copy(path, path + ".pre-sheet")
+    base = json.load(open(shipped))
+    layout = {"id": base.pop("id"), "cloned_from": {"name": "main", "version": os.popen("herdr-app --version").read().split()[-1]}, **base}
 def walk(node):
     if isinstance(node, dict):
         content = node.get("content")

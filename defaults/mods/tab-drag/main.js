@@ -67,10 +67,14 @@ export default class TabDrag extends View {
     cx.notify();
   }
 
+  // props.sheet: the sheet tab row (sheet-tabs-plus): taller tabs with only their top corners
+  // rounded, the active one in the sheet's color; else the older pill tabs.
   face(t, tab, w, z) {
-    return h_flex().h(props().h / z).w(w / z).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8).border(1)
+    const sheet = Boolean(props().sheet);
+    return h_flex().h(props().h / z).w(w / z).px(sheet ? 13 : 10).gap(7).items_center().flex_none().text_size(sheet ? 12.5 : 12.8).border(1)
+      .when(sheet, (el) => el.rounded_t(9)).when(!sheet, (el) => el.rounded(7))
       .when(Boolean(tab.icon), (el) => el.child(tab.tint ? svg(tab.icon).size(14).flex_none().text_color(t.muted) : image(tab.icon).size(14).flex_none()))
-      .child(div().flex_1().min_w(0).truncate().child(tab.zoomed ? `${tab.name} Z` : tab.name))
+      .child(div().flex_1().min_w(0).truncate().child(tab.zoomed && !sheet ? `${tab.name} Z` : tab.name))
       .when(tab.status === "working", (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(tab.status === "blocked" || tab.status === "done", (el) => el.child(div().size(6).flex_none().rounded(3).bg(t[tab.status])));
   }
@@ -86,17 +90,21 @@ export default class TabDrag extends View {
         if (j === p.i) return div().id(`slot-${tab.id}`);
         const shift = j > p.i && j <= this.to ? -room : j < p.i && j >= this.to ? room : 0;
         const joining = this.join === j;
+        const activeBg = p.sheet ? tab.color ?? t.background : t.raised;
+        const activeInk = p.sheet ? tab.ink ?? t.foreground : t.foreground;
+        const edge = p.sheet ? (tab.active ? activeBg : t.chrome) : tab.active ? t.border : t.chrome;
         return this.face(t, tab, p.W[j], z).id(`slot-${tab.id}`).absolute()
           .left((p.lefts[j] - p.row.x + shift) / z).top((p.top - p.row.y) / z).transition("left", 160)
-          .border_color(joining ? t.accent : tab.active ? t.border : t.chrome)
-          .bg(joining ? `${t.accent}2e` : tab.active ? t.raised : t.chrome)
-          .text_color(joining || tab.active ? t.foreground : t.muted)
+          .border_color(joining ? t.accent : edge)
+          .bg(joining ? `${t.accent}2e` : tab.active ? activeBg : t.chrome)
+          .text_color(joining ? t.foreground : tab.active ? activeInk : t.muted)
           .when(joining, (el) => el.child(h_flex().flex_none().gap(4).px(6).h(18).rounded(5).items_center().bg(t.accent)
             .text_color(t.accent_foreground).text_size(11).font_semibold().child(svg(ICON).size(11)).child("Join")));
       }));
     const lifted = this.face(t, p.tabs[p.i], p.W[p.i], z).id("lifted").absolute()
       .left((this.p.x - p.grab.x - o.x) / z).top((this.p.y - p.grab.y - o.y) / z)
-      .border_color(t.accent).bg(t.raised).text_color(t.foreground).shadow_lg()
+      .border_color(t.accent).bg(p.sheet ? t.background : t.raised).text_color(t.foreground).shadow_lg()
+      .when(Boolean(p.sheet), (el) => el.rounded(9))
       .opacity(this.join !== null ? 0.75 : this.onRow ? 1 : 0.9);
     return div().id("root").size_full().relative().cursor_grabbing().track_focus(this.h)
       .on_key_down((e, cx) => { if (e.key === "escape") this.finish(false, cx); })
