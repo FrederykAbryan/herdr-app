@@ -89,8 +89,13 @@ clone spaces spaces-plus
 sed 's|^const MENU = "menu";|const MENU = "menu-plus";|' "$src/spaces/main.js" > "$home/mods/spaces-plus/main.js"
 
 clone files files-plus
-sed -e 's|mods/files/|mods/files-plus/|g' -e 's|^const FT = "mods/files";|const FT = "mods/files-plus";|' "$src/files/main.js" > "$home/mods/files-plus/main.js"
-cp "$src"/files/*.svg "$src/files/filetypes.js" "$src/files/icon-map.js" "$src/files/chat.js" "$home/mods/files-plus/"
+# A running Herdr keeps an imported module it has loaded, even after the file changes, so the
+# chat goes in under a name that follows its content: a new chat.js is a new file, loaded at once.
+chat=chat-$(cksum < "$src/files/chat.js" | cut -d' ' -f1).js
+rm -f "$home/mods/files-plus/chat.js" "$home/mods/files-plus"/chat-*.js
+cp "$src/files/chat.js" "$home/mods/files-plus/$chat"
+sed -e 's|mods/files/|mods/files-plus/|g' -e 's|^const FT = "mods/files";|const FT = "mods/files-plus";|' -e "s|\"./chat.js\"|\"./$chat\"|" "$src/files/main.js" > "$home/mods/files-plus/main.js"
+cp "$src"/files/*.svg "$src/files/filetypes.js" "$src/files/icon-map.js" "$home/mods/files-plus/"
 rm -rf "$home/mods/files-plus/mi" "$home/mods/files-plus"/ft-*.svg
 cp -r "$src/files/mi" "$home/mods/files-plus/"
 

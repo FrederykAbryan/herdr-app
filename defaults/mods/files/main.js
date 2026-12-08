@@ -580,7 +580,11 @@ export default class Files extends View {
 
   render(cx) {
     if (this.part === "status") return this.renderStatus(theme());
-    if (this.part === "chat") return this.chat.render(theme());
+    if (this.part === "chat") {
+      // A hot reload keeps this copy and its chat object; give the chat the new code.
+      if (Object.getPrototypeOf(this.chat) !== Chat.prototype) Object.setPrototypeOf(this.chat, Chat.prototype);
+      return this.chat.render(theme());
+    }
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = theme();
@@ -915,7 +919,11 @@ export default class Files extends View {
   groupPane(t, parked, dirty, showSplit) {
     const g = parked ? this.other : this;
     const doc = parked ? g.docs.get(g.file) : this;
+    // The first group's tab bar starts with the chat panel's show / hide button.
+    const chatHidden = Boolean(findNode(layout(), "code-chat")?.hidden), first = parked ? this.group !== 0 : this.group === 0;
     const tabs = h_flex().id(`code-tabs-${parked ? "p" : "a"}`).h(40).flex_none().px(6).gap(4).items_center().bg(t.background).border_b(1).border_color(t.border)
+      .when(first, el => el.child(this.button("code-toggle-chat", "mods/workspace-chrome/panel-left.svg", chatHidden ? "Show the chat panel" : "Hide the chat panel",
+        () => run("layout.toggle", { id: "code-chat" }), t, true, chatHidden ? null : tint(t).done)))
       .child(h_flex().id(`code-tab-row-${parked ? "p" : "a"}`).flex_1().min_w(0).h_full().gap(3).items_center().overflow_x_scroll().children(g.tabs.map(p => this.codeTab(p, t, parked))))
       .when(showSplit, el => el.child(this.button("code-split-editor", "split", "Split editor", cx => this.splitEditor(cx), t, Boolean(this.file))));
     const editor = (code) => div().id(`files-code-${parked ? "p" : "a"}`).flex_1().min_h(0).flex().flex_col().pt(4)
