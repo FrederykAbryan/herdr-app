@@ -208,11 +208,13 @@ export class Chat {
     this.load();
     const c = this.chat(), run = c && this.running.get(c.id), st = shared(STATE), file = st?.file;
     if (this.wantEnd && c) { this.wantEnd = false; try { this.scroll.scroll_to_item(c.messages.length + (run ? 1 : 0)); } catch {} }
-    const tabs = h_flex().id("chat-tabs").h(35).flex_none().pl(6).pr(6).gap(2).items_center().bg(t.chrome).border_b(1).border_color(t.border)
+    const tabs = h_flex().id("chat-tabs").h(40).flex_none().pl(6).pr(6).gap(2).items_center().bg(t.background).border_b(1).border_color(t.border)
       .child(h_flex().id("chat-tab-row").flex_1().min_w(0).h_full().gap(2).items_center().overflow_x_scroll().children(this.chats.map((ch, i) => {
         const on = i === this.at;
-        return h_flex().id(`chat-tab-${ch.id}`).h(26).pl(8).pr(4).gap(6).items_center().flex_none().max_w(180).rounded(5).cursor_pointer().text_size(12.5)
-          .tooltip(ch.title ?? ENGINES[ch.engine]?.name).when(on, el => el.bg(t.selected).text_color(t.foreground)).when(!on, el => el.text_color(t.muted).hover(s => s.bg(t.hover)))
+        return h_flex().id(`chat-tab-${ch.id}`).h(28).pl(9).pr(5).gap(6).items_center().flex_none().max_w(180).rounded(7).cursor_pointer().text_size(12.5)
+          .tooltip(ch.title ?? ENGINES[ch.engine]?.name)
+          .when(on, el => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
+          .when(!on, el => el.text_color(t.dim).border_1().border_color(t.background).hover(s => s.bg(t.hover).text_color(t.muted)))
           .on_click((_e, cx) => { this.at = i; this.picking = false; this.save(); this.toEnd(); cx.notify(); })
           .child(this.icon(ch.engine, 13))
           .child(div().min_w(0).truncate().child(ch.title ?? ENGINES[ch.engine]?.name ?? ch.engine))
@@ -235,7 +237,7 @@ export class Chat {
         .when(Boolean(run), el => el.child(h_flex().id("chat-working").flex_none().px(14).gap(8).items_center().text_size(12.5).text_color(t.muted)
           .child(div().text_color(t.working).frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90))
           .child(`${ENGINES[c.engine]?.name ?? "Agent"} is working…`)));
-    const composer = v_flex().id("chat-composer").flex_none().m(10).p(8).gap(6).rounded(10).bg(t.background).border_1().border_color(t.input)
+    const composer = v_flex().id("chat-composer").flex_none().m(10).p(10).gap(8).rounded(12).bg(t.raised).border_1().border_color(t.border)
       .when(Boolean(file), el => el.child(h_flex().gap(6).items_center()
         .child(h_flex().id("chat-file").h(22).px(7).gap(5).items_center().rounded(5).cursor_pointer().text_size(11.5)
           .tooltip(this.withFile ? "The agent is told this file is open · click to leave it out" : "Tell the agent this file is open")
@@ -258,7 +260,7 @@ export class Chat {
           : div().id("chat-send").size(26).flex().items_center().justify_center().rounded(13).cursor_pointer().bg(t.solid).text_color(t.solid_foreground).tooltip("Send (Enter)")
             .on_click((_e, cx) => this.send(cx))
             .child(svg("mods/workspace-chrome/chevron-right.svg").size(14))));
-    return v_flex().id("chat").size_full().min_h(0).bg(t.chrome).text_color(t.foreground)
+    return v_flex().id("chat").size_full().min_h(0).bg(t.background).text_color(t.foreground)
       .child(tabs)
       .when(this.picking, el => el.child(this.picker(t)))
       .child(body)

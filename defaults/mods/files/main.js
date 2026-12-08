@@ -509,8 +509,8 @@ export default class Files extends View {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)];
       const code = this.isCode; // the editor's explorer: flat full-width rows, no file icons, git-colored names
-      out.push(h_flex().id(`file-${path}`).h(code ? 24 : 28).flex_none().pl(code ? 14 + depth * 14 : 8 + depth * 18).pr(code ? 12 : 8).gap(code ? 5 : 7).items_center().cursor_pointer().hover(s => s.bg(t.hover))
-        .when(!code, el => el.rounded(7))
+      out.push(h_flex().id(`file-${path}`).h(code ? 26 : 28).flex_none().pl(code ? 8 + depth * 14 : 8 + depth * 18).pr(code ? 10 : 8).gap(code ? 6 : 7).items_center().cursor_pointer().hover(s => s.bg(t.hover))
+        .rounded(code ? 6 : 7).when(code, el => el.mx(6))
         .when(code && Boolean(mark), el => el.text_color(this.markColor(mark, t)))
         .when(!entry.dir && path === this.file, el => el.bg(t.selected).when(code, el => el.text_color(t.foreground)))
         // Right-click: reveal it, open it, copy its path (mods/file-menu).
@@ -529,7 +529,7 @@ export default class Files extends View {
           this.show(path, cx);
         })
         .child(entry.dir ? svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
-        .when(!code, el => el.child(this.icon(entry, open, t)))
+        .child(this.icon(entry, open, t))
         .child(div().flex_1().min_w(0).truncate().child(entry.name))
         .when(Boolean(mark), el => el.child(div().text_size(11).text_color(this.markColor(mark, t)).child(mark))));
       if (entry.dir && open) this.rows(path, depth + 1, out, t);
@@ -573,7 +573,7 @@ export default class Files extends View {
   }
 
   tree(t) {
-    return v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().when(this.isCode, el => el.py(2)).when(!this.isCode, el => el.p(6)).children(this.rows("", 0, [], t))
+    return v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().when(this.isCode, el => el.py(4)).when(!this.isCode, el => el.p(6)).children(this.rows("", 0, [], t))
       .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
       .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")));
   }
@@ -806,51 +806,63 @@ export default class Files extends View {
     if (json !== this.published) { this.published = json; setShared(STATE, st); }
   }
 
+  // A key as a little keycap (the empty editor's hints).
+  kbd(text, t) {
+    return div().h(20).px(6).flex().flex_none().items_center().rounded(5).border_1().border_color(t.border).bg(t.raised)
+      .text_size(11).text_color(t.muted).child(text);
+  }
+
   codeTab(path, t, parked) {
     const g = parked ? this.other : this;
     const on = path === g.file, name = path.split("/").pop();
     const dirty = parked ? this.parkedDirty(g, path) : this.tabDirty(path), closing = !parked && this.closing === path;
     const act = (fn) => (cx) => { if (parked) this.focusGroup(cx); fn(cx); cx.notify(); };
-    // The shown tab takes the editor's color and its ×; the others only a dirty dot.
-    return h_flex().id(`code-tab-${parked ? "p" : "a"}-${path}`).h_full().pl(12).pr(6).gap(6).items_center().flex_none().max_w(240).text_size(13).cursor_pointer()
-      .border_r(1).border_color(t.border).tooltip(path)
-      .when(on, el => el.bg(t.background).text_color(parked ? t.muted : t.foreground))
-      .when(!on, el => el.text_color(t.dim).hover(s => s.bg(t.hover)))
+    // Pills: the shown tab raised with its ×; the others only a dirty dot.
+    return h_flex().id(`code-tab-${parked ? "p" : "a"}-${path}`).h(28).pl(10).pr(5).gap(7).items_center().flex_none().max_w(220).rounded(7).text_size(12.5).cursor_pointer()
+      .tooltip(path)
+      .when(on, el => el.bg(parked ? t.hover : t.raised).text_color(parked ? t.muted : t.foreground).border_1().border_color(parked ? t.background : t.border))
+      .when(!on, el => el.text_color(t.dim).border_1().border_color(t.background).hover(s => s.bg(t.hover).text_color(t.muted)))
       .on_click((_e, cx) => act(cx => this.openTab(path, cx))(cx))
       .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); act(cx => this.closeTab(path, cx))(cx); })
       .child(typeIcon(FT, name, t))
       .child(div().min_w(0).truncate().child(name))
-      .child(!on && !dirty ? div().size(18).flex_none() : div().id(`code-close-${parked ? "p" : "a"}-${path}`).size(18).flex().flex_none().items_center().justify_center().rounded(4)
+      .child(!on && !dirty ? div().size(18).flex_none() : div().id(`code-close-${parked ? "p" : "a"}-${path}`).size(18).flex().flex_none().items_center().justify_center().rounded(5)
         .tooltip(closing ? "Unsaved changes · click again to discard" : dirty ? "Unsaved changes" : "Close (middle-click)")
-        .text_color(closing ? t.ansi1 : dirty ? t.foreground : on ? t.muted : t.dim)
+        .text_color(closing ? t.ansi1 : dirty ? t.foreground : t.dim)
         .hover(s => s.bg(t.hover).text_color(closing ? t.ansi1 : t.foreground))
         .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); act(cx => this.closeTab(path, cx))(cx); })
-        .child(dirty && !closing ? div().size(8).rounded(4).bg(t.foreground) : svg("mods/workspace-chrome/x.svg").size(12)));
+        .child(dirty && !closing ? div().size(7).rounded(4).bg(t.accent) : svg("mods/workspace-chrome/x.svg").size(11)));
   }
 
+  // The path as breadcrumbs: the file's icon, folders dim, the file bright.
   crumbs(path, t) {
     const parts = path.split("/"), name = parts[parts.length - 1];
+    const sep = () => svg(`${FT}/chevron-right.svg`).size(10).flex_none().text_color(t.dim);
     return h_flex().flex_1().min_w(0).gap(5).items_center().overflow_hidden()
-      .child(typeIcon(FT, name, t))
-      .children(parts.flatMap((p, i) => [...(i ? [div().flex_none().text_color(t.dim).child("›")] : []), div().flex_none().child(p)]));
+      .children(parts.flatMap((p, i) => {
+        const last = i === parts.length - 1;
+        return [...(i ? [sep()] : []), h_flex().flex_none().gap(5).items_center().text_color(last ? t.foreground : t.dim)
+          .when(last, el => el.child(typeIcon(FT, name, t))).when(!last, el => el.child(svg(`${FT}/folder.svg`).size(12).text_color(t.dim)))
+          .child(p)];
+      }));
   }
 
   // Under the tabs: where the file is, notes, and the save / discard / conflict buttons.
   codeBar(t, dirty) {
-    return h_flex().h(26).flex_none().pl(16).pr(8).gap(4).items_center().text_size(12.5).text_color(t.muted).bg(t.background)
+    return h_flex().h(30).flex_none().pl(14).pr(8).gap(4).items_center().text_size(12).text_color(t.muted).bg(t.background)
       .child(this.crumbs(this.file, t)
-        .when(Boolean(this.saving), el => el.child(div().flex_none().pl(8).child("saving…")))
+        .when(Boolean(this.saving), el => el.child(div().flex_none().pl(8).text_color(t.dim).child("saving…")))
         .when(Boolean(this.editNote), el => el.child(div().min_w(0).pl(8).truncate().text_color(this.conflict || this.leaving || this.closing || this.leavingCode ? t.ansi1 : t.dim).child(this.editNote))))
-      .when(this.text !== null && !this.canEdit(), el => el.child(div().px(6).h(20).flex().flex_none().items_center().rounded(4).bg(t.raised).text_color(t.muted)
+      .when(this.text !== null && !this.canEdit(), el => el.child(div().px(7).h(20).flex().flex_none().items_center().rounded(10).bg(t.raised).text_size(11).text_color(t.muted)
         .child(this.on ? "Read-only · another machine" : "Read-only · too large")))
       .when(this.editing && this.conflict, el => el
         .child(this.button("files-reload", "refresh", "Reload from disk (drop your edits)", cx => this.reload(cx), t, true, tint(t).reload))
         .child(this.button("files-overwrite", "overwrite", "Overwrite the file on disk", cx => this.save(cx, true), t, true, tint(t).overwrite)))
       .when(this.editing && dirty && !this.conflict, el => el.child(this.button("files-discard", "discard", "Discard changes", cx => this.reload(cx), t, true, tint(t).discard)))
-      .when(this.editing, el => el.child(this.button("files-save", "save", "Save (ctrl+s)", cx => this.save(cx), t, dirty && !this.saving, tint(t).save)));
+      .when(this.editing && dirty, el => el.child(this.button("files-save", "save", "Save (ctrl+s)", cx => this.save(cx), t, !this.saving, tint(t).save)));
   }
 
-  // The panel header over the panes below: TERMINAL, the space's tabs, new tab, hide.
+  // The panel header over the panes below: Terminal, the space's tabs, new tab, hide.
   terminalBar(t, mainHidden) {
     const space = spaces().find(s => s.active), shown = space?.tabs ?? [], all = panes();
     const chip = (c) => {
@@ -859,21 +871,43 @@ export default class Files extends View {
       const name = c.named ? c.name : prog?.agent ? clean(lead.title) || prog.name : prog?.name ?? "Terminal";
       const dot = { working: t.working, blocked: t.blocked, done: t.done }[c.status];
       const on = c.active && !mainHidden;
-      return h_flex().id(`code-tt-${c.id}`).h(22).px(6).gap(5).items_center().flex_none().max_w(200).rounded(4).cursor_pointer().tooltip(name)
-        .text_color(on ? t.foreground : t.dim).hover(s => s.text_color(t.foreground))
+      return h_flex().id(`code-tt-${c.id}`).h(26).px(8).gap(6).items_center().flex_none().max_w(200).rounded(7).cursor_pointer().tooltip(name)
+        .when(on, el => el.bg(t.raised).text_color(t.foreground)).when(!on, el => el.text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.muted)))
         .on_click(() => { run("tab.select", { id: c.id }); if (mainHidden) run("layout.show", { id: "main" }); })
+        .when(Boolean(prog?.icon), el => el.child(div().flex_none().opacity(on ? 1 : 0.6).child(prog.tint ? svg(prog.icon).size(13) : image(prog.icon).size(13))))
+        .when(!prog?.icon, el => el.child(svg("mods/workspace-chrome/terminal.svg").size(13).flex_none()))
         .child(div().min_w(0).truncate().child(name))
         .when(Boolean(dot), el => el.child(div().size(6).rounded(3).flex_none().bg(dot)));
     };
-    return h_flex().id("code-terminal-bar").h(32).flex_none().pl(16).pr(8).gap(4).items_center().bg(t.background).border_t(1).border_color(t.border).text_size(12.5)
-      .child(div().id("code-tt-title").h(22).px(8).flex().flex_none().items_center().rounded(4).cursor_pointer()
-        .when(!mainHidden, el => el.bg(t.selected).text_color(t.foreground)).when(mainHidden, el => el.text_color(t.muted))
-        .on_click(() => run("layout.toggle", { id: "main" })).child("Terminal"))
-      .child(div().flex_1())
-      .child(h_flex().id("code-tt-row").min_w(0).gap(4).items_center().overflow_x_scroll().children(shown.map(chip)))
+    return h_flex().id("code-terminal-bar").h(38).flex_none().px(8).gap(4).items_center().bg(t.background).border_t(1).border_color(t.border).text_size(12)
+      .child(h_flex().id("code-tt-title").h(26).px(8).gap(6).flex_none().items_center().rounded(7).cursor_pointer().font_medium()
+        .text_color(mainHidden ? t.muted : t.foreground).hover(s => s.bg(t.hover))
+        .on_click(() => run("layout.toggle", { id: "main" }))
+        .child(svg(`${FT}/chevron-${mainHidden ? "right" : "down"}.svg`).size(11).text_color(t.dim))
+        .child("Terminal"))
+      .child(div().w(1).h(16).mx(4).flex_none().bg(t.border))
+      .child(h_flex().id("code-tt-row").flex_1().min_w(0).gap(3).items_center().overflow_x_scroll().children(shown.map(chip)))
       .child(this.button("code-new-tab", "mods/workspace-chrome/plus.svg", "New terminal tab", () => run("tab.new", {}), t))
       .child(this.button("code-toggle-terminal", "mods/workspace-chrome/panel-bottom.svg", mainHidden ? "Show the terminal panel" : "Hide the terminal panel",
         () => run("layout.toggle", { id: "main" }), t, true, mainHidden ? null : tint(t).done));
+  }
+
+  // The empty editor: what to do, and the keys.
+  emptyEditor(t, hasTabs) {
+    const row = (label, ...keys) => h_flex().gap(10).items_center().w(260)
+      .child(div().flex_1().text_color(t.dim).child(label))
+      .child(h_flex().gap(4).children(keys.map(k => this.kbd(k, t))));
+    return v_flex().flex_1().min_h(0).items_center().justify_center().gap(18).text_size(12.5)
+      .child(div().size(64).flex().items_center().justify_center().rounded(16).bg(t.raised).border_1().border_color(t.border).text_color(t.accent)
+        .child(svg(`${FT}/code.svg`).size(28)))
+      .child(v_flex().items_center().gap(4)
+        .child(div().text_size(15).font_semibold().text_color(t.foreground).child(hasTabs ? "No file shown" : "No file open"))
+        .child(div().text_color(t.dim).child("Pick a file in the explorer, or ask the agent in the chat")))
+      .child(v_flex().gap(8).pt(4)
+        .child(row("Save", "Ctrl", "S"))
+        .child(row("Toggle comment", "Ctrl", "/"))
+        .child(row("Copy line down", "Ctrl", "Shift", "↓"))
+        .child(row("Close a tab", "Middle-click")));
   }
 
   // One editor group: its tabs and its editor. The parked group draws from its docs; a press
@@ -881,25 +915,20 @@ export default class Files extends View {
   groupPane(t, parked, dirty, showSplit) {
     const g = parked ? this.other : this;
     const doc = parked ? g.docs.get(g.file) : this;
-    const tabs = h_flex().id(`code-tabs-${parked ? "p" : "a"}`).h(35).flex_none().bg(t.chrome).border_b(1).border_color(t.border)
-      .child(h_flex().id(`code-tab-row-${parked ? "p" : "a"}`).flex_1().min_w(0).h_full().overflow_x_scroll().children(g.tabs.map(p => this.codeTab(p, t, parked))))
-      .when(showSplit, el => el.child(h_flex().h_full().px(6).items_center().flex_none()
-        .child(this.button("code-split-editor", "split", "Split editor", cx => this.splitEditor(cx), t, Boolean(this.file)))));
-    const editor = (code) => div().id(`files-code-${parked ? "p" : "a"}`).flex_1().min_h(0).flex().flex_col()
+    const tabs = h_flex().id(`code-tabs-${parked ? "p" : "a"}`).h(40).flex_none().px(6).gap(4).items_center().bg(t.background).border_b(1).border_color(t.border)
+      .child(h_flex().id(`code-tab-row-${parked ? "p" : "a"}`).flex_1().min_w(0).h_full().gap(3).items_center().overflow_x_scroll().children(g.tabs.map(p => this.codeTab(p, t, parked))))
+      .when(showSplit, el => el.child(this.button("code-split-editor", "split", "Split editor", cx => this.splitEditor(cx), t, Boolean(this.file))));
+    const editor = (code) => div().id(`files-code-${parked ? "p" : "a"}`).flex_1().min_h(0).flex().flex_col().pt(4)
       .child(Editor.new(code).font_family(settings().font_family).text_size(settings().font_size).flex_1().min_h(0));
     const body = !g.file
-      ? v_flex().flex_1().min_h(0).items_center().justify_center().gap(10).text_color(t.dim).text_size(12.5)
-        .child(div().text_size(14).text_color(t.muted).child(g.tabs.length ? "No file shown" : "Open a file from the explorer"))
-        .child(v_flex().gap(4).items_center()
-          .child("ctrl+s  save    ctrl+/  comment    ctrl+shift+↓  copy line")
-          .child("middle-click a tab to close it · split to edit two files side by side"))
+      ? this.emptyEditor(t, g.tabs.length > 0)
       : v_flex().flex_1().min_h(0).min_w(0)
         .child(parked
-          ? h_flex().h(26).flex_none().pl(16).pr(8).items_center().text_size(12.5).text_color(t.muted).child(this.crumbs(g.file, t))
+          ? h_flex().h(30).flex_none().pl(14).pr(8).items_center().text_size(12).text_color(t.muted).child(this.crumbs(g.file, t))
           : this.codeBar(t, dirty))
-        .child(doc?.code ? editor(doc.code) : div().p(12).text_color(t.dim).child(doc?.fileError || "Loading file…"));
+        .child(doc?.code ? editor(doc.code) : div().p(14).text_color(t.dim).child(doc?.fileError || "Loading file…"));
     return v_flex().id(`code-group-${parked ? "p" : "a"}`).flex_1().min_w(0).min_h(0).h_full()
-      .when(parked, el => el.on_mouse_down("left", (_e, cx) => { this.focusGroup(cx); cx.notify(); }))
+      .when(parked, el => el.opacity(0.92).on_mouse_down("left", (_e, cx) => { this.focusGroup(cx); cx.notify(); }))
       .child(tabs).child(body);
   }
 
@@ -938,48 +967,52 @@ export default class Files extends View {
 
   changedList(t) {
     const list = this.changed();
-    return v_flex().id("code-changes").flex_1().min_h(0).overflow_y_scrollbar().py(2)
-      .when(!list.length, el => el.child(div().px(20).py(8).text_size(12).text_color(t.dim).child("No changes")))
+    return v_flex().id("code-changes").flex_1().min_h(0).overflow_y_scrollbar().py(4)
+      .when(!list.length, el => el.child(v_flex().items_center().gap(8).pt(32).text_size(12).text_color(t.dim)
+        .child(svg("mods/workspace-chrome/circle-check.svg").size(22).text_color(t.ansi2)).child("No changes")))
       .children(list.map(({ path, mark }) => {
         const name = path.split("/").pop(), dir = path.slice(0, -name.length - 1);
-        return h_flex().id(`code-ch-${path}`).h(24).flex_none().pl(20).pr(12).gap(6).items_center().cursor_pointer().hover(s => s.bg(t.hover))
+        return h_flex().id(`code-ch-${path}`).h(26).flex_none().mx(6).pl(10).pr(8).gap(7).items_center().rounded(6).cursor_pointer().hover(s => s.bg(t.hover))
           .when(path === this.file, el => el.bg(t.selected))
           .on_click(() => { if (mark !== "D") this.openInEditor(path); })
           .child(typeIcon(FT, name, t))
-          .child(div().flex_none().max_w(180).truncate().text_color(this.markColor(mark, t)).child(name))
+          .child(div().flex_none().max_w(170).truncate().text_color(this.markColor(mark, t)).child(name))
           .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(dir))
-          .child(div().text_size(11).text_color(this.markColor(mark, t)).child(mark));
+          .child(div().w(18).h(18).flex().flex_none().items_center().justify_center().rounded(4).bg(this.markColor(mark, t) + "22")
+            .text_size(10.5).font_semibold().text_color(this.markColor(mark, t)).child(mark));
       }));
   }
 
-  // A foldable section heading (OPEN EDITORS, the folder's name).
-  section(id, title, shut, toggle, t) {
-    return h_flex().id(id).h(22).flex_none().pl(4).pr(12).gap(3).items_center().cursor_pointer().text_size(11).font_semibold().text_color(t.foreground)
-      .hover(s => s.bg(t.hover)).on_click((_e, cx) => { toggle(); cx.notify(); })
-      .child(svg(`${FT}/chevron-${shut ? "right" : "down"}.svg`).size(12).flex_none().text_color(t.muted))
-      .child(div().min_w(0).truncate().child(title));
+  // A foldable section heading (Open editors, the folder's name), with an optional count.
+  section(id, title, shut, toggle, t, count = null) {
+    return h_flex().id(id).h(28).flex_none().mx(6).mt(4).pl(6).pr(8).gap(6).items_center().rounded(6).cursor_pointer()
+      .text_size(11).font_semibold().text_color(t.muted)
+      .hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { toggle(); cx.notify(); })
+      .child(svg(`${FT}/chevron-${shut ? "right" : "down"}.svg`).size(11).flex_none().text_color(t.dim))
+      .child(div().flex_1().min_w(0).truncate().child(title))
+      .when(count != null && count > 0, el => el.child(div().h(16).px(6).flex().items_center().rounded(8).bg(t.raised).text_size(10).text_color(t.muted).child(String(count))));
   }
 
   openEditors(st, t) {
     const groups = st?.key === this.context?.key ? st.groups : [];
     const out = [];
     groups.forEach((g, gi) => {
-      if (groups.length > 1) out.push(div().h(22).flex_none().pl(22).flex().items_center().text_size(11).font_semibold().text_color(t.muted).child(`GROUP ${gi + 1}`));
+      if (groups.length > 1) out.push(div().h(22).flex_none().pl(20).flex().items_center().text_size(10.5).font_semibold().text_color(t.dim).child(`Group ${gi + 1}`));
       for (const path of g.tabs) {
         const name = path.split("/").pop(), dir = path.slice(0, -name.length - 1), on = path === g.file && gi === st.active, dirty = g.dirty.includes(path);
-        out.push(h_flex().id(`code-oe-${gi}-${path}`).h(22).flex_none().pl(groups.length > 1 ? 22 : 14).pr(10).gap(6).items_center().cursor_pointer()
+        out.push(h_flex().id(`code-oe-${gi}-${path}`).h(26).flex_none().mx(6).pl(groups.length > 1 ? 14 : 6).pr(8).gap(7).items_center().rounded(6).cursor_pointer()
           .when(on, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).tooltip(path)
           .on_click(() => this.openInEditor(path, false, gi))
-          .child(div().id(`code-oe-x-${gi}-${path}`).size(16).flex().flex_none().items_center().justify_center().rounded(3).text_color(on ? t.muted : t.dim)
+          .child(div().id(`code-oe-x-${gi}-${path}`).size(16).flex().flex_none().items_center().justify_center().rounded(4).text_color(t.dim)
             .hover(s => s.bg(t.hover).text_color(t.foreground))
             .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.openInEditor(path, true, gi); })
-            .child(dirty ? div().size(7).rounded(4).bg(t.foreground) : svg("mods/workspace-chrome/x.svg").size(11)))
+            .child(dirty ? div().size(7).rounded(4).bg(t.accent) : svg("mods/workspace-chrome/x.svg").size(10)))
           .child(typeIcon(FT, name, t))
-          .child(div().flex_none().max_w(160).truncate().text_color(on ? t.foreground : t.muted).child(name))
+          .child(div().flex_none().max_w(150).truncate().text_color(on ? t.foreground : t.muted).child(name))
           .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(dir)));
       }
     });
-    if (!out.length) out.push(div().pl(22).h(22).flex().items_center().text_size(12).text_color(t.dim).child("No open files"));
+    if (!out.length) out.push(div().pl(32).h(24).flex().items_center().text_size(12).text_color(t.dim).child("No open files"));
     return out;
   }
 
@@ -989,46 +1022,51 @@ export default class Files extends View {
     const st = shared(STATE);
     this.file = st?.key === this.context?.key ? st.groups[st.active]?.file ?? null : null; // the tree marks the editor's file
     const side = this.side ?? "files", count = this.changed().length;
+    const opened = st?.key === this.context?.key ? st.groups.reduce((n, g) => n + g.tabs.length, 0) : 0;
     const rootName = this.root?.split(/[\\/]/).pop() || this.root || "";
-    const icon = (id, path, tip, on, badge, click) => div().id(id).relative().size(28).flex().flex_none().items_center().justify_center().rounded(5).cursor_pointer().tooltip(tip)
-      .text_color(on ? t.foreground : t.dim).when(on, el => el.bg(t.selected)).hover(s => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => { click(cx); cx.notify(); })
-      .child(svg(path).size(16))
-      .when(badge > 0, el => el.child(div().absolute().right(-2).bottom(-2).min_w(14).h(14).px(3).rounded(7).flex().items_center().justify_center()
-        .bg(t.accent).text_color(t.accent_foreground).text_size(9).font_semibold().child(String(badge > 99 ? "99+" : badge))));
-    return this.frame(t, true).bg(t.chrome)
-      .child(h_flex().h(35).flex_none().px(10).gap(4).items_center()
-        .child(icon("code-x-files", "mods/workspace-chrome/files.svg", "Explorer", side === "files", 0, () => { this.side = "files"; }))
-        .child(icon("code-x-git", "mods/workspace-chrome/git-branch.svg", "Source control", side === "changes", count, () => { this.side = "changes"; }))
-        .child(div().flex_1())
-        .child(icon("code-x-exit", `${FT}/exit.svg`, "Leave the code editor", false, 0, () => setShared(OPEN, { key: this.context?.key ?? null, leave: true, at: Date.now() }))))
+    // A segmented switch: Files | Changes.
+    const seg = (id, path, label, on, badge, click) => h_flex().id(id).h(26).px(9).gap(6).flex_1().items_center().justify_center().rounded(6).cursor_pointer().text_size(12)
+      .when(on, el => el.bg(t.background).text_color(t.foreground).border_1().border_color(t.border))
+      .when(!on, el => el.text_color(t.dim).hover(s => s.text_color(t.foreground)))
+      .on_click((_e, cx) => { click(); cx.notify(); })
+      .child(svg(path).size(13)).child(label)
+      .when(badge > 0, el => el.child(div().h(15).px(5).flex().items_center().rounded(8).bg(t.accent).text_color(t.accent_foreground).text_size(9.5).font_semibold()
+        .child(String(badge > 99 ? "99+" : badge))));
+    return this.frame(t, true).bg(t.background)
+      .child(h_flex().h(40).flex_none().px(8).gap(6).items_center().border_b(1).border_color(t.border)
+        .child(h_flex().flex_1().min_w(0).p(2).gap(2).items_center().rounded(8).bg(t.raised)
+          .child(seg("code-x-files", "mods/workspace-chrome/files.svg", "Files", side === "files", 0, () => { this.side = "files"; }))
+          .child(seg("code-x-git", "mods/workspace-chrome/git-branch.svg", "Changes", side === "changes", count, () => { this.side = "changes"; })))
+        .child(this.button("code-x-exit", `${FT}/exit.svg`, "Leave the code editor", () => setShared(OPEN, { key: this.context?.key ?? null, leave: true, at: Date.now() }), t)))
       .when(side === "files", el => el
-        .child(this.section("code-x-open", "OPEN EDITORS", this.openShut, () => { this.openShut = !this.openShut; }, t))
+        .child(this.section("code-x-open", "Open editors", this.openShut, () => { this.openShut = !this.openShut; }, t, opened))
         .when(!this.openShut, el => el.child(v_flex().flex_none().pb(4).children(this.openEditors(st, t))))
-        .child(this.section("code-x-root", rootName.toUpperCase(), this.rootShut, () => { this.rootShut = !this.rootShut; }, t))
+        .child(this.section("code-x-root", rootName, this.rootShut, () => { this.rootShut = !this.rootShut; }, t))
         .when(!this.rootShut, el => el.child(this.tree(t))))
       .when(side === "changes", el => el
-        .child(h_flex().h(22).flex_none().px(14).items_center().text_size(11).font_semibold().text_color(t.foreground).child(`CHANGES${count ? ` · ${count}` : ""}`))
+        .child(this.section("code-x-changes", "Changes", false, () => {}, t, count))
         .child(this.changedList(t)));
   }
 
   // ---- The status bar (bottom) ----
 
   renderStatus(t) {
-    const st = shared(STATE), space = spaces().find(s => s.active);
-    const item = (text, tip) => div().flex_none().px(6).h_full().flex().items_center().tooltip(tip ?? text).child(text);
+    const st = shared(STATE), space = spaces().find(s => s.active), file = shared(CODE) ? st?.file : null;
+    const item = (child, tip) => h_flex().flex_none().h(20).px(7).gap(5).items_center().rounded(5).tooltip(tip).hover(s => s.bg(t.hover).text_color(t.foreground)).child(child);
     const waiting = agents().filter(a => a.space === space?.id && (a.status === "blocked" || a.status === "done")).length;
-    return h_flex().id("code-status").size_full().pl(8).pr(10).gap(2).items_center().bg(t.chrome).text_size(12).text_color(t.muted)
-      .when(Boolean(space?.branch), el => el.child(h_flex().flex_none().px(6).gap(5).items_center()
-        .child(svg("mods/workspace-chrome/git-branch.svg").size(13)).child(space.branch)))
-      .child(item(space?.name ?? ""))
-      .when(waiting > 0, el => el.child(item(`${waiting} agent${waiting > 1 ? "s" : ""} need${waiting > 1 ? "" : "s"} you`)))
+    return h_flex().id("code-status").size_full().px(6).gap(2).items_center().bg(t.chrome).text_size(11.5).text_color(t.muted)
+      .when(Boolean(space?.branch), el => el.child(item(h_flex().gap(5).items_center()
+        .child(svg("mods/workspace-chrome/git-branch.svg").size(12)).child(space.branch), "Branch")))
+      .child(item(h_flex().gap(5).items_center().child(svg("mods/workspace-chrome/folder.svg").size(12)).child(space?.name ?? ""), "Space"))
+      .when(waiting > 0, el => el.child(item(h_flex().gap(5).items_center().text_color(t.blocked)
+        .child(div().size(6).rounded(3).bg(t.blocked)).child(`${waiting} agent${waiting > 1 ? "s" : ""} need${waiting > 1 ? "" : "s"} you`), "Agents")))
       .child(div().flex_1())
-      .when(Boolean(st?.saving), el => el.child(item("Saving…")))
-      .when(Boolean(st?.ro), el => el.child(item("Read-only")))
-      .when(st?.line != null, el => el.child(item(`Ln ${st.line}, Col ${st.col}`, "Cursor")))
-      .when(Boolean(st?.eol), el => el.child(item(st.eol, "Line endings")))
-      .when(Boolean(st?.lang), el => el.child(item(LANG_NAME[st.lang] ?? st.lang, "Language")));
+      .when(Boolean(file && st.saving), el => el.child(item("Saving…", "Saving")))
+      .when(Boolean(file && st.ro), el => el.child(item("Read-only", "This file can't be edited here")))
+      .when(Boolean(file) && st.line != null, el => el.child(item(`Ln ${st.line}, Col ${st.col}`, "Cursor")))
+      .when(Boolean(file && st.eol), el => el.child(item(st.eol, "Line endings")))
+      .when(Boolean(file && st.lang), el => el.child(item(h_flex().gap(5).items_center().child(typeIcon(FT, file.split("/").pop(), t))
+        .child(LANG_NAME[st.lang] ?? st.lang), "Language")));
   }
 
   endDrag(cx) {

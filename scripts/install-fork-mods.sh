@@ -163,6 +163,15 @@ if sheet and not find(layout, "code-explorer"):
                 main]},
             part("code-explorer", "explorer", size={"px": 300}, min=180)]},
         part("code-status", "status", size={"px": 24})]}
+# Code mode's look: the chat, editor, terminals and explorer float as rounded cards with gaps
+# (the gaps only show while code mode does; normally the panes fill the area as before).
+for id in ("code-row", "code-center"):
+    node = find(layout, id)
+    if node:
+        node.pop("divider", None); node["gap"] = 6; node["background"] = "chrome"
+for id in ("code-chat", "code", "code-explorer"):
+    node = find(layout, id)
+    if node: node["radius"] = 10; node["border"] = {"width": 1, "color": "border"}
 json.dump(layout, open(path, "w"), indent=2)
 EOF
 herdr-app do layout.switch '{"name":"main-focus"}' >/dev/null
