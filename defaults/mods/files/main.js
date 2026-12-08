@@ -1,9 +1,10 @@
 // A lazy file browser for the focused pane's folder, with bounded previews. A local file's
 // preview turns into an editor with Edit: ctrl+s saves, refusing if the file changed on disk.
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, layout, run, shared, setShared, openOverlay, props } from "herdr";
+import { spaces, panes, agents, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, layout, run, shared, setShared, openOverlay, props } from "herdr";
 import { typeIcon, folderIcon } from "./filetypes.js";
+import { Chat } from "./chat.js";
 
 const FT = "mods/files";
 
@@ -63,6 +64,9 @@ const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", 
   env: "bash", zsh: "bash", fish: "bash", bashrc: "bash", zshrc: "bash", profile: "bash", ini: "properties", conf: "properties", cfg: "properties",
   yml: "yaml", py: "python", rs: "rust", h: "c", makefile: "make", mk: "make" };
 const MAX_EDIT = 400000;
+// The status bar's language names.
+const LANG_NAME = { js: "JavaScript", json: "JSON", html: "HTML", css: "CSS", md: "Markdown", markdown: "Markdown", bash: "Shell", yaml: "YAML",
+  python: "Python", rust: "Rust", go: "Go", c: "C", cpp: "C++", java: "Java", sql: "SQL", lua: "Lua", toml: "TOML", properties: "Properties", make: "Makefile" };
 
 // Edit-button icon colors: vivid in dark mode (the theme's ANSI colors are pale there), the theme's in light.
 const tint = (t) => settings().dark === false
@@ -124,7 +128,50 @@ function setFullscreen(on) {
     else if (was.panel?.weight) run("layout.resize", { id: "panel", weight: was.panel.weight });
     if (!was.maximized && window()?.maximized) run("window.maximize");
   }
+  return was;
 }
+
+// Code editor mode (the Files panel's code button), laid out like Cursor: the layout's hidden
+// `code` block, a second copy of this mod with props.code, shows above the panes (`main`), which
+// become its terminal panel; an AI chat with a picked agent (`code-chat`, chat.js) sits on the left, the explorer
+// (`code-explorer`, props.part) on the right and a status bar (`code-status`) under all of
+// them, each a copy of this mod talking through shared state. The sidebar, tab bar and side
+// panel hide; what was shown is remembered
+// (shared, so it survives a restart) to put back exactly that. `handoff` carries the panel's
+// open file and folders into the editor, `files.back` the editor's file back to the panel.
+// `fromFull`: full screen was just left, so its record (not the layout, which may not have
+// caught up with the commands yet) says what was shown before it.
+const CODE = "files.code", BACK = "files.back";
+const CODE_HIDE = ["sidebar", "tabs", "panel"];
+const CODE_PARTS = ["code-chat", "code", "code-explorer", "code-status"];
+// The editor publishes its tabs and cursor (STATE) for the explorer and status bar; the
+// explorer asks it to open a file (OPEN).
+const STATE = "files.code.state", OPEN = "files.code.open", RELOAD = "files.code.reload";
+function setCodeMode(on, handoff = null, fromFull = null) {
+  const root = layout(), was = shared(CODE);
+  if (on && !was) {
+    if (!findNode(root, "code")) return;
+    const shownNow = (id) => fromFull && id in fromFull ? fromFull[id] : Boolean(findNode(root, id)) && !findNode(root, id).hidden;
+    const saved = Object.fromEntries(CODE_HIDE.map((id) => [id, shownNow(id)]));
+    if (fromFull) saved.panel = true; // the panel was open: its button was pressed
+    saved.maximized = fromFull ? Boolean(fromFull.maximized) : Boolean(window()?.maximized);
+    saved.at = Date.now(); saved.handoff = handoff;
+    setShared(CODE, saved);
+    for (const id of CODE_HIDE) if (saved[id]) run("layout.hide", { id });
+    for (const id of CODE_PARTS) if (findNode(root, id)) run("layout.show", { id });
+    if (fromFull ? !fromFull.main : findNode(root, "main")?.hidden) run("layout.show", { id: "main" });
+    if (!saved.maximized) run("window.maximize");
+  } else if (!on && was) {
+    setShared(CODE, null);
+    if (handoff) setShared(BACK, { ...handoff, at: Date.now() });
+    for (const id of CODE_PARTS) if (findNode(root, id) && !findNode(root, id).hidden) run("layout.hide", { id });
+    if (findNode(root, "main")?.hidden) run("layout.show", { id: "main" });
+    for (const id of CODE_HIDE) if (was[id]) run("layout.show", { id });
+    if (!was.maximized && window()?.maximized) run("window.maximize");
+  }
+}
+// Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
+const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 
 async function directory(path, on) {
   const windowsDirectory = async () => {
@@ -155,14 +202,28 @@ export default class Files extends View {
   init(_props, cx) {
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
-    // Full screen with a file open: the tree stays on the left at this width (drag the line).
-    try { const w = Number(localStorage.getItem("treeWidth")); this.treeW = w > 0 ? w : 320; } catch { this.treeW = 320; }
+    // The code editor copy: its open tabs (paths) and the parked state of every tab but the shown one.
+    this.isCode = props()?.code === true;
+    // Which piece of the code editor this copy draws: the editor, or explorer / status / chat.
+    this.part = this.isCode ? props()?.part ?? "editor" : null;
+    this.tabs = []; this.docs = new Map();
+    // The split editor's other group, parked: { tabs, file, docs } (its shown file's doc in docs).
+    this.other = null; this.group = 0;
+    if (this.part === "chat") { this.chat = new Chat(); this.chat.init(cx); return; }
+    this.reloaded = shared(RELOAD);
+    // The tree's width beside an open file (full screen, or the editor's explorer); drag the line.
+    this.treeDefault = this.isCode ? 260 : 320;
+    try { const w = Number(localStorage.getItem("treeWidth")); this.treeW = w > 0 ? w : this.treeDefault; } catch { this.treeW = this.treeDefault; }
     this.width = 1200; this.drag = null;
     this.refresh(cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
-    cx.timer.every(10000, cx => {
+    // The editor's tabs and cursor, for the explorer and the status bar.
+    if (this.part === "editor") cx.timer.every(250, () => { if (window()?.visible !== false) this.publish(); });
+    cx.timer.every(10000, () => {
       // The panel was closed while full screen (its tab-bar button): don't leave the panes hidden.
-      if (shared(FULL) && findNode(layout(), "panel")?.hidden) setFullscreen(false);
+      if (!this.isCode && shared(FULL) && findNode(layout(), "panel")?.hidden) setFullscreen(false);
+      // The code block was hidden some other way (a layout reset): put the chrome back.
+      if (this.part === "editor" && shared(CODE) && findNode(layout(), "code")?.hidden) setCodeMode(false);
     });
   }
 
@@ -171,6 +232,8 @@ export default class Files extends View {
     const refocused = active && this.windowActive === false;
     this.windowActive = active;
     if (!context) return;
+    // The editor is put away: no scans for nobody. Only the explorer lists files and git marks.
+    if (this.isCode && (!shared(CODE) || this.part !== "explorer")) return;
     if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
     if (!active || this.loading) return;
     const now = Date.now();
@@ -216,14 +279,20 @@ export default class Files extends View {
     const visiting = next !== this.context?.key;
     if (visiting) {
       if (this.context) {
-        this.saved.set(this.context.key, { folders: this.folders, file: this.file });
+        // The editor keeps each folder's tabs, unsaved edits included, for when it comes back.
+        if (this.isCode) { this.stash(); this.code = null; }
+        this.saved.set(this.context.key, { folders: this.folders, file: this.file, tabs: this.tabs, docs: this.docs, other: this.other, group: this.group });
         this.context.watch?.pending?.cancel();
       }
       const saved = this.saved.get(next);
       this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
       this.pending = new Set(); this.marks = {}; this.show(null); this.error = null; this.limited = false;
       this.loading = false;
-      if (saved?.file) this.show(saved.file, cx);
+      if (this.isCode) {
+        this.tabs = saved?.tabs ?? []; this.docs = saved?.docs ?? new Map();
+        this.other = saved?.other ?? null; this.group = saved?.group ?? 0;
+        if (saved?.file) this.openTab(saved.file, cx);
+      } else if (saved?.file) this.show(saved.file, cx);
     }
     const context = this.context;
     const now = Date.now();
@@ -318,7 +387,10 @@ export default class Files extends View {
         if (text === null) { this.fileError = "This file is no longer available"; return; }
         if (text.includes("\0")) { this.fileError = "Binary file · no text preview"; return; }
         this.text = text;
-        this.code = this.editor(path, text.length > MAX_EDIT ? text.slice(0, MAX_EDIT) + "\n… (file truncated)" : text, true);
+        // In the code editor a file opens ready to type in, as in VS Code.
+        this.editing = this.isCode && this.canEdit();
+        this.code = this.editor(path, text.length > MAX_EDIT ? text.slice(0, MAX_EDIT) + "\n… (file truncated)" : text, !this.editing);
+        if (this.editing) this.code.focus();
       } catch { if (this.file === path && this.current(context)) this.fileError = "Cannot preview this file (binary, too large, or unreadable)"; }
       finally { cx.notify(); }
     });
@@ -394,8 +466,13 @@ export default class Files extends View {
       try {
         const expected = force ? await readTextFile(full) : this.text;
         await writeTextFile(full, text, expected);
-        if (this.file === path) { this.text = text; this.conflict = false; this.leaving = false; this.editNote = "Saved"; }
-      } catch { if (this.file === path) { this.conflict = true; this.editNote = "Changed on disk since you opened it"; } }
+        // Another editor tab was picked meanwhile: the saved text goes to the parked tab.
+        const doc = this.file === path ? this : this.docs.get(path) ?? this.other?.docs.get(path);
+        if (doc) { doc.text = text; doc.conflict = false; doc.leaving = false; doc.editNote = "Saved"; }
+      } catch {
+        const doc = this.file === path ? this : this.docs.get(path) ?? this.other?.docs.get(path);
+        if (doc) { doc.conflict = true; doc.editNote = "Changed on disk since you opened it"; }
+      }
       finally { this.saving = false; cx.notify(); }
     });
     cx.notify();
@@ -424,13 +501,18 @@ export default class Files extends View {
     return entry.dir ? folderIcon(FT, open, entry.name) : typeIcon(FT, entry.name, t);
   }
 
+  markColor(mark, t) { return mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked; }
+
   rows(prefix, depth, out, t) {
     if (out.length >= TOTAL || depth > 40) return out;
     for (const entry of this.entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)];
-      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover))
-        .when(!entry.dir && path === this.file, el => el.bg(t.selected))
+      const code = this.isCode; // the editor's explorer: flat full-width rows, no file icons, git-colored names
+      out.push(h_flex().id(`file-${path}`).h(code ? 24 : 28).flex_none().pl(code ? 14 + depth * 14 : 8 + depth * 18).pr(code ? 12 : 8).gap(code ? 5 : 7).items_center().cursor_pointer().hover(s => s.bg(t.hover))
+        .when(!code, el => el.rounded(7))
+        .when(code && Boolean(mark), el => el.text_color(this.markColor(mark, t)))
+        .when(!entry.dir && path === this.file, el => el.bg(t.selected).when(code, el => el.text_color(t.foreground)))
         // Right-click: reveal it, open it, copy its path (mods/file-menu).
         .on_mouse_down("right", (_e, cx) => {
           cx.stop_propagation();
@@ -439,37 +521,27 @@ export default class Files extends View {
         })
         .on_click((_e, cx) => {
           if (entry.dir) return this.toggle(path, cx);
+          // The code editor's explorer opens it in the editor, in a tab.
+          if (this.isCode) { this.openInEditor(path); return; }
           if (path === this.file) return;
           // Beside an open editor: don't drop unsaved edits by opening another file.
           if (this.dirty()) { this.editNote = "Save or discard your edits first"; this.leaving = false; cx.notify(); return; }
           this.show(path, cx);
         })
         .child(entry.dir ? svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
-        .child(this.icon(entry, open, t))
+        .when(!code, el => el.child(this.icon(entry, open, t)))
         .child(div().flex_1().min_w(0).truncate().child(entry.name))
-        .when(Boolean(mark), el => el.child(div().text_size(11).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark))));
+        .when(Boolean(mark), el => el.child(div().text_size(11).text_color(this.markColor(mark, t)).child(mark))));
       if (entry.dir && open) this.rows(path, depth + 1, out, t);
     }
     return out;
   }
 
-  render(cx) {
-    if (key() !== this.context?.key) this.refresh(cx);
-    else this.refreshIfDue(cx);
-    const t = theme();
-    const dirty = this.dirty();
-    const full = Boolean(shared(FULL)), canFull = full || Boolean(findNode(layout(), "panel"));
-    const split = full && Boolean(this.file);
-    const treeW = Math.round(Math.min(Math.max(160, this.treeW), Math.max(160, this.width - 280)));
-    const tree = v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.rows("", 0, [], t))
-      .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
-      .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")));
-    const fileView = this.file ? this.fileView(t, dirty) : null;
-    // bare: the sheet layout draws the panel's edge and background, so no card of our own.
-    const bare = props()?.bare === true;
+  // The root both views share: its size (the explorer's drag limits), the explorer drag, the keys.
+  frame(t, bare) {
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border)).text_color(t.foreground).text_size(13)
       .on_size_change((size, cx) => { if (Math.abs(size.width - this.width) > 1) { this.width = size.width; cx.notify(); } })
-      // Dragging the line between the tree and the file: pressed on the line, moved anywhere.
+      // Dragging the line between the explorer and the editor: pressed on the line, moved anywhere.
       .on_mouse_move((e, cx) => {
         if (!this.drag) return;
         this.treeW = Math.round(Math.min(Math.max(160, this.width - 280), Math.max(160, this.drag.w + e.position.x - this.drag.x)));
@@ -484,8 +556,46 @@ export default class Files extends View {
           if (e.key === "/" && !m.shift) { this.toggleComment(); cx.stop_propagation(); cx.notify(); return; }
           if (m.shift && (e.key === "down" || e.key === "up")) { this.copyLines(e.key === "down"); cx.stop_propagation(); cx.notify(); return; }
         }
-        if (e.key === "escape" && !this.editing && full) { setFullscreen(false); cx.stop_propagation(); }
+        if (e.key === "escape" && !this.isCode && !this.editing && shared(FULL)) { setFullscreen(false); cx.stop_propagation(); }
+      });
+  }
+
+  // The drag line between the tree and the file (double-click: back to the default width).
+  resizer(t, treeW, bg = null) {
+    return div().id("files-resize").w(this.isCode ? 5 : 7).flex_none().h_full().flex().justify_center().cursor_col_resize().when(Boolean(bg), el => el.bg(bg))
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        if (e.click_count === 2) { this.treeW = this.treeDefault; this.drag = null; try { localStorage.setItem("treeWidth", String(this.treeDefault)); } catch {} }
+        else this.drag = { x: e.position.x, w: treeW };
+        cx.notify();
       })
+      .child(div().w(this.drag ? 3 : 1).h_full().bg(this.drag ? t.accent : t.border).hover(s => s.bg(t.accent)));
+  }
+
+  tree(t) {
+    return v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().when(this.isCode, el => el.py(2)).when(!this.isCode, el => el.p(6)).children(this.rows("", 0, [], t))
+      .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
+      .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")));
+  }
+
+  render(cx) {
+    if (this.part === "status") return this.renderStatus(theme());
+    if (this.part === "chat") return this.chat.render(theme());
+    if (key() !== this.context?.key) this.refresh(cx);
+    else this.refreshIfDue(cx);
+    const t = theme();
+    if (this.isCode) return this.part === "explorer" ? this.renderExplorer(cx, t) : this.renderCode(cx, t);
+    // The editor was left: show the file it had open (unless this panel has edits of its own).
+    const back = shared(BACK);
+    if (back && back.at !== this.back) { this.back = back.at; cx.spawn(async cx => this.adoptBack(back, cx)); }
+    const dirty = this.dirty();
+    const root = layout(), canCode = Boolean(findNode(root, "code"));
+    const full = Boolean(shared(FULL)), canFull = full || Boolean(findNode(root, "panel"));
+    const split = full && Boolean(this.file);
+    const treeW = Math.round(Math.min(Math.max(160, this.treeW), Math.max(160, this.width - 280)));
+    // bare: the sheet layout draws the panel's edge and background, so no card of our own.
+    const bare = props()?.bare === true;
+    return this.frame(t, bare)
       .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
         .when(bare, el => el.text_size(12.5))
         .when(!bare, el => el.border_b(1).border_color(t.border))
@@ -495,22 +605,430 @@ export default class Files extends View {
         }).child("←")))
         .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim).child(this.file ?? this.root?.split(/[\\/]/).pop() ?? ""))
+        .when(canCode, el => el.child(this.button("files-code", `${FT}/code.svg`, "Code editor", cx => this.enterCode(cx), t)))
         .when(canFull, el => el.child(this.button("files-fullscreen", `${FT}/scm-screen-${full ? "normal" : "full"}.svg`,
           full ? "Leave full screen (Esc)" : "Full screen", () => setFullscreen(!full), t, true, full ? tint(t).done : null))))
-      .when(!this.file, el => el.child(tree))
-      .when(Boolean(this.file) && !split, el => el.child(fileView))
-      // Full screen: the tree stays, the file opens beside it; drag the line (double-click: back to 320).
+      .when(!this.file, el => el.child(this.tree(t)))
+      .when(Boolean(this.file) && !split, el => el.child(this.fileView(t, dirty)))
+      // Full screen: the tree stays, the file opens beside it.
       .when(split, el => el.child(h_flex().id("files-split").flex_1().min_h(0).min_w(0)
-        .child(v_flex().id("files-side").w(treeW).flex_none().min_h(0).h_full().child(tree))
-        .child(div().id("files-resize").w(7).flex_none().h_full().flex().justify_center().cursor_col_resize()
-          .on_mouse_down("left", (e, cx) => {
-            cx.stop_propagation();
-            if (e.click_count === 2) { this.treeW = 320; this.drag = null; try { localStorage.setItem("treeWidth", "320"); } catch {} }
-            else this.drag = { x: e.position.x, w: treeW };
-            cx.notify();
-          })
-          .child(div().w(this.drag ? 3 : 1).h_full().bg(this.drag ? t.accent : t.border).hover(s => s.bg(t.accent))))
-        .child(v_flex().id("files-main").flex_1().min_w(0).min_h(0).h_full().child(fileView))));
+        .child(v_flex().id("files-side").w(treeW).flex_none().min_h(0).h_full().child(this.tree(t)))
+        .child(this.resizer(t, treeW))
+        .child(v_flex().id("files-main").flex_1().min_w(0).min_h(0).h_full().child(this.fileView(t, dirty)))));
+  }
+
+  // The panel's code button: the code editor takes over, opening this file and folders
+  // (leaving full screen first, if it was on).
+  enterCode(cx) {
+    if (this.dirty()) { this.editNote = "Save or discard your edits first"; this.leaving = false; cx.notify(); return; }
+    const fromFull = setFullscreen(false) ?? null;
+    setCodeMode(true, { key: this.context?.key ?? null, file: this.file ?? null, folders: [...this.folders] }, fromFull);
+  }
+
+  adoptBack(back, cx) {
+    if (back.key !== this.context?.key || this.dirty() || !back.file || back.file === this.file) return;
+    this.show(back.file, cx);
+    cx.notify();
+  }
+
+  // ---- The code editor (props.code) ----
+  // Copies by props.part: "editor" (tabs, split groups, the editor, the terminal header),
+  // "explorer" (right side: open editors, the tree, source control), "status" (bottom bar),
+  // "chat" (the AI chat on the left, chat.js).
+
+  // Takes over what the panel had open when its code button was pressed: the explorer its
+  // folders, the editor its file.
+  adopt(mode, cx) {
+    const h = mode.handoff;
+    if (!h || h.key !== this.context?.key) return;
+    if (this.part === "explorer") {
+      let missing = false;
+      for (const f of h.folders ?? []) if (!this.folders.has(f)) { this.folders.add(f); missing = true; }
+      if (missing) { this.context.catchUp = true; this.refreshIfDue(cx); }
+    } else if (h.file) this.openTab(h.file, cx);
+    cx.notify();
+  }
+
+  // Parks the shown tab's state (its editor, text and notes) so another tab can show.
+  stash() {
+    if (!this.file) return;
+    const { code, text, editing, editNote, conflict, fileError } = this;
+    this.docs.set(this.file, { code, text, editing, editNote, conflict, fileError });
+  }
+
+  // Forgets the shown doc without releasing it (it's parked in docs).
+  clearDoc() {
+    this.code = null; this.text = null; this.editing = false; this.editNote = null;
+    this.conflict = false; this.fileError = null; this.file = null; this.leaving = false;
+  }
+
+  // Shows `path` from the docs if it's parked there, else loads it.
+  restore(path, cx) {
+    if (!path) return;
+    const doc = this.docs.get(path);
+    if (doc) {
+      this.docs.delete(path);
+      Object.assign(this, doc);
+      this.file = path; this.leaving = false;
+      if (this.editing) this.code?.focus();
+    } else this.show(path, cx);
+  }
+
+  // Shows a tab, adding it after the current one if it's new. Callers notify.
+  openTab(path, cx) {
+    this.closing = null; this.leavingCode = false;
+    if (!this.tabs.includes(path)) {
+      const i = this.tabs.indexOf(this.file);
+      this.tabs.splice(i < 0 ? this.tabs.length : i + 1, 0, path);
+    }
+    if (path === this.file) return;
+    this.stash();
+    this.clearDoc(); // parked by stash(): show() must not release it
+    this.restore(path, cx);
+  }
+
+  // ---- Split editor: the shown group lives on `this`, the other is parked in this.other ----
+
+  // The other group takes the keyboard: swap it with the shown one.
+  focusGroup(cx) {
+    if (!this.other) return;
+    this.stash();
+    const mine = { tabs: this.tabs, file: this.file, docs: this.docs }, o = this.other;
+    this.other = mine; this.group = 1 - this.group;
+    this.tabs = o.tabs; this.docs = o.docs; this.clearDoc(); this.closing = null;
+    this.restore(o.file, cx);
+  }
+
+  // Opens the shown file again in a new group on the right.
+  splitEditor(cx) {
+    if (!this.file || this.other) return;
+    const path = this.file;
+    this.stash();
+    this.other = { tabs: this.tabs, file: this.file, docs: this.docs };
+    this.group = 1; this.tabs = []; this.docs = new Map(); this.clearDoc();
+    this.openTab(path, cx);
+    cx.notify();
+  }
+
+  parkedDirty(g, path) {
+    const d = g?.docs.get(path);
+    return Boolean(d?.editing && d.code && d.code.value() !== d.text);
+  }
+
+  tabDirty(path) {
+    if (path === this.file) return this.dirty();
+    return this.parkedDirty(this, path);
+  }
+
+  // Closing a tab with unsaved edits asks for a second click. A group's last tab closes the group.
+  closeTab(path, cx) {
+    if (this.tabDirty(path) && this.closing !== path) {
+      this.closing = path;
+      if (path === this.file) this.editNote = "Unsaved changes · click × again to discard them";
+      cx.notify();
+      return;
+    }
+    this.closing = null;
+    const i = this.tabs.indexOf(path);
+    this.tabs = this.tabs.filter(p => p !== path);
+    if (path !== this.file) {
+      this.docs.get(path)?.code?.release();
+      this.docs.delete(path);
+    } else {
+      this.code?.release(); this.clearDoc();
+      const next = this.tabs[Math.min(i, this.tabs.length - 1)];
+      if (next) this.restore(next, cx);
+    }
+    if (!this.tabs.length && this.other) {
+      const o = this.other;
+      this.other = null; this.group = 0;
+      this.tabs = o.tabs; this.docs = o.docs; this.clearDoc();
+      this.restore(o.file, cx);
+    }
+    cx.notify();
+  }
+
+  // Leaving with unsaved tabs asks for a second click; the tabs stay open here for next time.
+  leaveCode(cx) {
+    const unsaved = [this.file, ...this.docs.keys()].filter(p => p && this.tabDirty(p)).length
+      + (this.other ? this.other.tabs.filter(p => this.parkedDirty(this.other, p)).length : 0);
+    if (unsaved && !this.leavingCode) {
+      this.leavingCode = true;
+      this.editNote = `${unsaved} unsaved file${unsaved > 1 ? "s" : ""} · click again to leave (they stay open here)`;
+      cx.notify();
+      return;
+    }
+    this.leavingCode = false;
+    setCodeMode(false, { key: this.context?.key ?? null, file: this.file ?? null });
+  }
+
+  // Re-reads every open file without unsaved edits here, so the agent's edits show.
+  async reloadClean(cx) {
+    if (this.on) return;
+    const docs = [...(this.file ? [[this.file, this]] : []), ...this.docs.entries(), ...(this.other ? this.other.docs.entries() : [])];
+    for (const [path, d] of docs) {
+      if (!d.code || d.text === null || d.code.value() !== d.text) continue;
+      const text = await readTextFile(under(this.root, path)).catch(() => null);
+      if (text === null || text === d.text || text.length > MAX_EDIT || d.code.value() !== d.text) continue;
+      let range = null; try { range = d.code.selected_range(); } catch {}
+      d.text = text; d.code.set_value(text);
+      if (range) try { const n = Math.min(range.end, text.length); d.code.set_selected_range({ start: n, end: n }); } catch {}
+    }
+    cx.notify();
+  }
+
+  // The explorer asked for a file (or to close one) in a group.
+  handleOpen(req, cx) {
+    if (req.key !== this.context?.key) return;
+    if (req.leave) return this.leaveCode(cx); // the explorer's leave button: unsaved tabs ask first
+    if (req.group != null && this.other && req.group !== this.group) this.focusGroup(cx);
+    if (req.close) { if (this.tabs.includes(req.path)) this.closeTab(req.path, cx); }
+    else this.openTab(req.path, cx);
+    cx.notify();
+  }
+
+  // What the explorer and status bar show: the groups' tabs, the cursor, the file's kind.
+  publish() {
+    if (this.part !== "editor" || !shared(CODE)) return;
+    const mine = { tabs: [...this.tabs], file: this.file, dirty: this.tabs.filter(p => this.tabDirty(p)) };
+    const o = this.other && { tabs: [...this.other.tabs], file: this.other.file, dirty: this.other.tabs.filter(p => this.parkedDirty(this.other, p)) };
+    let line = null, col = null, eol = null;
+    if (this.code) try {
+      const v = this.code.value(), at = this.code.selected_range().end;
+      line = 1; let last = -1;
+      for (let i = v.indexOf("\n"); i >= 0 && i < at; i = v.indexOf("\n", i + 1)) { line++; last = i; }
+      col = at - last; eol = v.includes("\r\n") ? "CRLF" : "LF";
+    } catch {}
+    const st = { key: this.context?.key ?? null, groups: o ? (this.group === 0 ? [mine, o] : [o, mine]) : [mine], active: o ? this.group : 0,
+      file: this.file, line, col, eol, lang: this.file ? langOf(this.file) : null,
+      ro: Boolean(this.file && this.text !== null && !this.canEdit()), dirty: this.dirty(), saving: Boolean(this.saving) };
+    const json = JSON.stringify(st);
+    if (json !== this.published) { this.published = json; setShared(STATE, st); }
+  }
+
+  codeTab(path, t, parked) {
+    const g = parked ? this.other : this;
+    const on = path === g.file, name = path.split("/").pop();
+    const dirty = parked ? this.parkedDirty(g, path) : this.tabDirty(path), closing = !parked && this.closing === path;
+    const act = (fn) => (cx) => { if (parked) this.focusGroup(cx); fn(cx); cx.notify(); };
+    // The shown tab takes the editor's color and its ×; the others only a dirty dot.
+    return h_flex().id(`code-tab-${parked ? "p" : "a"}-${path}`).h_full().pl(12).pr(6).gap(6).items_center().flex_none().max_w(240).text_size(13).cursor_pointer()
+      .border_r(1).border_color(t.border).tooltip(path)
+      .when(on, el => el.bg(t.background).text_color(parked ? t.muted : t.foreground))
+      .when(!on, el => el.text_color(t.dim).hover(s => s.bg(t.hover)))
+      .on_click((_e, cx) => act(cx => this.openTab(path, cx))(cx))
+      .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); act(cx => this.closeTab(path, cx))(cx); })
+      .child(typeIcon(FT, name, t))
+      .child(div().min_w(0).truncate().child(name))
+      .child(!on && !dirty ? div().size(18).flex_none() : div().id(`code-close-${parked ? "p" : "a"}-${path}`).size(18).flex().flex_none().items_center().justify_center().rounded(4)
+        .tooltip(closing ? "Unsaved changes · click again to discard" : dirty ? "Unsaved changes" : "Close (middle-click)")
+        .text_color(closing ? t.ansi1 : dirty ? t.foreground : on ? t.muted : t.dim)
+        .hover(s => s.bg(t.hover).text_color(closing ? t.ansi1 : t.foreground))
+        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); act(cx => this.closeTab(path, cx))(cx); })
+        .child(dirty && !closing ? div().size(8).rounded(4).bg(t.foreground) : svg("mods/workspace-chrome/x.svg").size(12)));
+  }
+
+  crumbs(path, t) {
+    const parts = path.split("/"), name = parts[parts.length - 1];
+    return h_flex().flex_1().min_w(0).gap(5).items_center().overflow_hidden()
+      .child(typeIcon(FT, name, t))
+      .children(parts.flatMap((p, i) => [...(i ? [div().flex_none().text_color(t.dim).child("›")] : []), div().flex_none().child(p)]));
+  }
+
+  // Under the tabs: where the file is, notes, and the save / discard / conflict buttons.
+  codeBar(t, dirty) {
+    return h_flex().h(26).flex_none().pl(16).pr(8).gap(4).items_center().text_size(12.5).text_color(t.muted).bg(t.background)
+      .child(this.crumbs(this.file, t)
+        .when(Boolean(this.saving), el => el.child(div().flex_none().pl(8).child("saving…")))
+        .when(Boolean(this.editNote), el => el.child(div().min_w(0).pl(8).truncate().text_color(this.conflict || this.leaving || this.closing || this.leavingCode ? t.ansi1 : t.dim).child(this.editNote))))
+      .when(this.text !== null && !this.canEdit(), el => el.child(div().px(6).h(20).flex().flex_none().items_center().rounded(4).bg(t.raised).text_color(t.muted)
+        .child(this.on ? "Read-only · another machine" : "Read-only · too large")))
+      .when(this.editing && this.conflict, el => el
+        .child(this.button("files-reload", "refresh", "Reload from disk (drop your edits)", cx => this.reload(cx), t, true, tint(t).reload))
+        .child(this.button("files-overwrite", "overwrite", "Overwrite the file on disk", cx => this.save(cx, true), t, true, tint(t).overwrite)))
+      .when(this.editing && dirty && !this.conflict, el => el.child(this.button("files-discard", "discard", "Discard changes", cx => this.reload(cx), t, true, tint(t).discard)))
+      .when(this.editing, el => el.child(this.button("files-save", "save", "Save (ctrl+s)", cx => this.save(cx), t, dirty && !this.saving, tint(t).save)));
+  }
+
+  // The panel header over the panes below: TERMINAL, the space's tabs, new tab, hide.
+  terminalBar(t, mainHidden) {
+    const space = spaces().find(s => s.active), shown = space?.tabs ?? [], all = panes();
+    const chip = (c) => {
+      const lead = all.find(p => p.tab === c.id && p.program?.agent) ?? all.find(p => p.tab === c.id);
+      const prog = lead?.program;
+      const name = c.named ? c.name : prog?.agent ? clean(lead.title) || prog.name : prog?.name ?? "Terminal";
+      const dot = { working: t.working, blocked: t.blocked, done: t.done }[c.status];
+      const on = c.active && !mainHidden;
+      return h_flex().id(`code-tt-${c.id}`).h(22).px(6).gap(5).items_center().flex_none().max_w(200).rounded(4).cursor_pointer().tooltip(name)
+        .text_color(on ? t.foreground : t.dim).hover(s => s.text_color(t.foreground))
+        .on_click(() => { run("tab.select", { id: c.id }); if (mainHidden) run("layout.show", { id: "main" }); })
+        .child(div().min_w(0).truncate().child(name))
+        .when(Boolean(dot), el => el.child(div().size(6).rounded(3).flex_none().bg(dot)));
+    };
+    return h_flex().id("code-terminal-bar").h(32).flex_none().pl(16).pr(8).gap(4).items_center().bg(t.background).border_t(1).border_color(t.border).text_size(12.5)
+      .child(div().id("code-tt-title").h(22).px(8).flex().flex_none().items_center().rounded(4).cursor_pointer()
+        .when(!mainHidden, el => el.bg(t.selected).text_color(t.foreground)).when(mainHidden, el => el.text_color(t.muted))
+        .on_click(() => run("layout.toggle", { id: "main" })).child("Terminal"))
+      .child(div().flex_1())
+      .child(h_flex().id("code-tt-row").min_w(0).gap(4).items_center().overflow_x_scroll().children(shown.map(chip)))
+      .child(this.button("code-new-tab", "mods/workspace-chrome/plus.svg", "New terminal tab", () => run("tab.new", {}), t))
+      .child(this.button("code-toggle-terminal", "mods/workspace-chrome/panel-bottom.svg", mainHidden ? "Show the terminal panel" : "Hide the terminal panel",
+        () => run("layout.toggle", { id: "main" }), t, true, mainHidden ? null : tint(t).done));
+  }
+
+  // One editor group: its tabs and its editor. The parked group draws from its docs; a press
+  // in it hands it the keyboard.
+  groupPane(t, parked, dirty, showSplit) {
+    const g = parked ? this.other : this;
+    const doc = parked ? g.docs.get(g.file) : this;
+    const tabs = h_flex().id(`code-tabs-${parked ? "p" : "a"}`).h(35).flex_none().bg(t.chrome).border_b(1).border_color(t.border)
+      .child(h_flex().id(`code-tab-row-${parked ? "p" : "a"}`).flex_1().min_w(0).h_full().overflow_x_scroll().children(g.tabs.map(p => this.codeTab(p, t, parked))))
+      .when(showSplit, el => el.child(h_flex().h_full().px(6).items_center().flex_none()
+        .child(this.button("code-split-editor", "split", "Split editor", cx => this.splitEditor(cx), t, Boolean(this.file)))));
+    const editor = (code) => div().id(`files-code-${parked ? "p" : "a"}`).flex_1().min_h(0).flex().flex_col()
+      .child(Editor.new(code).font_family(settings().font_family).text_size(settings().font_size).flex_1().min_h(0));
+    const body = !g.file
+      ? v_flex().flex_1().min_h(0).items_center().justify_center().gap(10).text_color(t.dim).text_size(12.5)
+        .child(div().text_size(14).text_color(t.muted).child(g.tabs.length ? "No file shown" : "Open a file from the explorer"))
+        .child(v_flex().gap(4).items_center()
+          .child("ctrl+s  save    ctrl+/  comment    ctrl+shift+↓  copy line")
+          .child("middle-click a tab to close it · split to edit two files side by side"))
+      : v_flex().flex_1().min_h(0).min_w(0)
+        .child(parked
+          ? h_flex().h(26).flex_none().pl(16).pr(8).items_center().text_size(12.5).text_color(t.muted).child(this.crumbs(g.file, t))
+          : this.codeBar(t, dirty))
+        .child(doc?.code ? editor(doc.code) : div().p(12).text_color(t.dim).child(doc?.fileError || "Loading file…"));
+    return v_flex().id(`code-group-${parked ? "p" : "a"}`).flex_1().min_w(0).min_h(0).h_full()
+      .when(parked, el => el.on_mouse_down("left", (_e, cx) => { this.focusGroup(cx); cx.notify(); }))
+      .child(tabs).child(body);
+  }
+
+  renderCode(cx, t) {
+    const mode = shared(CODE);
+    if (mode && mode.at !== this.adopted) { this.adopted = mode.at; cx.spawn(async cx => this.adopt(mode, cx)); }
+    // The chat's agent finished a turn: files it edited show their new text, unless edited here.
+    const rl = shared(RELOAD);
+    if (rl && rl !== this.reloaded) { this.reloaded = rl; cx.spawn(async cx => this.reloadClean(cx)); }
+    const req = shared(OPEN);
+    if (req && req.at !== this.opened) { this.opened = req.at; if (Date.now() - req.at < 10000) cx.spawn(async cx => this.handleOpen(req, cx)); }
+    const dirty = this.dirty();
+    const mainHidden = Boolean(findNode(layout(), "main")?.hidden);
+    const active = this.groupPane(t, false, dirty, !this.other);
+    const groups = !this.other ? [active]
+      : (() => { const parked = this.groupPane(t, true, false, false), line = div().w(1).flex_none().h_full().bg(t.border);
+        return this.group === 0 ? [active, line, parked] : [parked, line, active]; })();
+    return this.frame(t, true).bg(t.background)
+      .child(h_flex().id("code-groups").flex_1().min_h(0).min_w(0).children(groups))
+      .child(this.terminalBar(t, mainHidden));
+  }
+
+  // ---- The explorer (right side) ----
+
+  openInEditor(path, close = false, group = null) {
+    setShared(OPEN, { key: this.context?.key ?? null, path, close, group, at: Date.now() });
+  }
+
+  // The files this folder changed (git), relative to it: source control.
+  changed() {
+    const base = this.root ? (this.root.endsWith("/") ? this.root : this.root + "/") : null;
+    if (!base) return [];
+    return Object.entries(this.marks).filter(([p]) => p.startsWith(base)).map(([p, mark]) => ({ path: p.slice(base.length), mark }))
+      .sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  changedList(t) {
+    const list = this.changed();
+    return v_flex().id("code-changes").flex_1().min_h(0).overflow_y_scrollbar().py(2)
+      .when(!list.length, el => el.child(div().px(20).py(8).text_size(12).text_color(t.dim).child("No changes")))
+      .children(list.map(({ path, mark }) => {
+        const name = path.split("/").pop(), dir = path.slice(0, -name.length - 1);
+        return h_flex().id(`code-ch-${path}`).h(24).flex_none().pl(20).pr(12).gap(6).items_center().cursor_pointer().hover(s => s.bg(t.hover))
+          .when(path === this.file, el => el.bg(t.selected))
+          .on_click(() => { if (mark !== "D") this.openInEditor(path); })
+          .child(typeIcon(FT, name, t))
+          .child(div().flex_none().max_w(180).truncate().text_color(this.markColor(mark, t)).child(name))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(dir))
+          .child(div().text_size(11).text_color(this.markColor(mark, t)).child(mark));
+      }));
+  }
+
+  // A foldable section heading (OPEN EDITORS, the folder's name).
+  section(id, title, shut, toggle, t) {
+    return h_flex().id(id).h(22).flex_none().pl(4).pr(12).gap(3).items_center().cursor_pointer().text_size(11).font_semibold().text_color(t.foreground)
+      .hover(s => s.bg(t.hover)).on_click((_e, cx) => { toggle(); cx.notify(); })
+      .child(svg(`${FT}/chevron-${shut ? "right" : "down"}.svg`).size(12).flex_none().text_color(t.muted))
+      .child(div().min_w(0).truncate().child(title));
+  }
+
+  openEditors(st, t) {
+    const groups = st?.key === this.context?.key ? st.groups : [];
+    const out = [];
+    groups.forEach((g, gi) => {
+      if (groups.length > 1) out.push(div().h(22).flex_none().pl(22).flex().items_center().text_size(11).font_semibold().text_color(t.muted).child(`GROUP ${gi + 1}`));
+      for (const path of g.tabs) {
+        const name = path.split("/").pop(), dir = path.slice(0, -name.length - 1), on = path === g.file && gi === st.active, dirty = g.dirty.includes(path);
+        out.push(h_flex().id(`code-oe-${gi}-${path}`).h(22).flex_none().pl(groups.length > 1 ? 22 : 14).pr(10).gap(6).items_center().cursor_pointer()
+          .when(on, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).tooltip(path)
+          .on_click(() => this.openInEditor(path, false, gi))
+          .child(div().id(`code-oe-x-${gi}-${path}`).size(16).flex().flex_none().items_center().justify_center().rounded(3).text_color(on ? t.muted : t.dim)
+            .hover(s => s.bg(t.hover).text_color(t.foreground))
+            .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.openInEditor(path, true, gi); })
+            .child(dirty ? div().size(7).rounded(4).bg(t.foreground) : svg("mods/workspace-chrome/x.svg").size(11)))
+          .child(typeIcon(FT, name, t))
+          .child(div().flex_none().max_w(160).truncate().text_color(on ? t.foreground : t.muted).child(name))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(dir)));
+      }
+    });
+    if (!out.length) out.push(div().pl(22).h(22).flex().items_center().text_size(12).text_color(t.dim).child("No open files"));
+    return out;
+  }
+
+  renderExplorer(cx, t) {
+    const mode = shared(CODE);
+    if (mode && mode.at !== this.adopted) { this.adopted = mode.at; cx.spawn(async cx => this.adopt(mode, cx)); }
+    const st = shared(STATE);
+    this.file = st?.key === this.context?.key ? st.groups[st.active]?.file ?? null : null; // the tree marks the editor's file
+    const side = this.side ?? "files", count = this.changed().length;
+    const rootName = this.root?.split(/[\\/]/).pop() || this.root || "";
+    const icon = (id, path, tip, on, badge, click) => div().id(id).relative().size(28).flex().flex_none().items_center().justify_center().rounded(5).cursor_pointer().tooltip(tip)
+      .text_color(on ? t.foreground : t.dim).when(on, el => el.bg(t.selected)).hover(s => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => { click(cx); cx.notify(); })
+      .child(svg(path).size(16))
+      .when(badge > 0, el => el.child(div().absolute().right(-2).bottom(-2).min_w(14).h(14).px(3).rounded(7).flex().items_center().justify_center()
+        .bg(t.accent).text_color(t.accent_foreground).text_size(9).font_semibold().child(String(badge > 99 ? "99+" : badge))));
+    return this.frame(t, true).bg(t.chrome)
+      .child(h_flex().h(35).flex_none().px(10).gap(4).items_center()
+        .child(icon("code-x-files", "mods/workspace-chrome/files.svg", "Explorer", side === "files", 0, () => { this.side = "files"; }))
+        .child(icon("code-x-git", "mods/workspace-chrome/git-branch.svg", "Source control", side === "changes", count, () => { this.side = "changes"; }))
+        .child(div().flex_1())
+        .child(icon("code-x-exit", `${FT}/exit.svg`, "Leave the code editor", false, 0, () => setShared(OPEN, { key: this.context?.key ?? null, leave: true, at: Date.now() }))))
+      .when(side === "files", el => el
+        .child(this.section("code-x-open", "OPEN EDITORS", this.openShut, () => { this.openShut = !this.openShut; }, t))
+        .when(!this.openShut, el => el.child(v_flex().flex_none().pb(4).children(this.openEditors(st, t))))
+        .child(this.section("code-x-root", rootName.toUpperCase(), this.rootShut, () => { this.rootShut = !this.rootShut; }, t))
+        .when(!this.rootShut, el => el.child(this.tree(t))))
+      .when(side === "changes", el => el
+        .child(h_flex().h(22).flex_none().px(14).items_center().text_size(11).font_semibold().text_color(t.foreground).child(`CHANGES${count ? ` · ${count}` : ""}`))
+        .child(this.changedList(t)));
+  }
+
+  // ---- The status bar (bottom) ----
+
+  renderStatus(t) {
+    const st = shared(STATE), space = spaces().find(s => s.active);
+    const item = (text, tip) => div().flex_none().px(6).h_full().flex().items_center().tooltip(tip ?? text).child(text);
+    const waiting = agents().filter(a => a.space === space?.id && (a.status === "blocked" || a.status === "done")).length;
+    return h_flex().id("code-status").size_full().pl(8).pr(10).gap(2).items_center().bg(t.chrome).text_size(12).text_color(t.muted)
+      .when(Boolean(space?.branch), el => el.child(h_flex().flex_none().px(6).gap(5).items_center()
+        .child(svg("mods/workspace-chrome/git-branch.svg").size(13)).child(space.branch)))
+      .child(item(space?.name ?? ""))
+      .when(waiting > 0, el => el.child(item(`${waiting} agent${waiting > 1 ? "s" : ""} need${waiting > 1 ? "" : "s"} you`)))
+      .child(div().flex_1())
+      .when(Boolean(st?.saving), el => el.child(item("Saving…")))
+      .when(Boolean(st?.ro), el => el.child(item("Read-only")))
+      .when(st?.line != null, el => el.child(item(`Ln ${st.line}, Col ${st.col}`, "Cursor")))
+      .when(Boolean(st?.eol), el => el.child(item(st.eol, "Line endings")))
+      .when(Boolean(st?.lang), el => el.child(item(LANG_NAME[st.lang] ?? st.lang, "Language")));
   }
 
   endDrag(cx) {

@@ -90,7 +90,7 @@ sed 's|^const MENU = "menu";|const MENU = "menu-plus";|' "$src/spaces/main.js" >
 
 clone files files-plus
 sed -e 's|mods/files/|mods/files-plus/|g' -e 's|^const FT = "mods/files";|const FT = "mods/files-plus";|' "$src/files/main.js" > "$home/mods/files-plus/main.js"
-cp "$src"/files/*.svg "$src/files/filetypes.js" "$src/files/icon-map.js" "$home/mods/files-plus/"
+cp "$src"/files/*.svg "$src/files/filetypes.js" "$src/files/icon-map.js" "$src/files/chat.js" "$home/mods/files-plus/"
 rm -rf "$home/mods/files-plus/mi" "$home/mods/files-plus"/ft-*.svg
 cp -r "$src/files/mi" "$home/mods/files-plus/"
 
@@ -132,6 +132,37 @@ def walk(node):
     elif isinstance(node, list):
         for value in node: walk(value)
 walk(layout)
+# Files' code button opens a code editor (Cursor-like), all hidden until then: an AI chat with
+# an agent you pick on the left (files-plus/chat.js), the editor (files-plus with props.code) above the
+# panes, which become its terminal panel, the explorer on the right and a status bar under all.
+def find(node, id):
+    if node.get("id") == id: return node
+    for child in node.get("children", []):
+        hit = find(child, id)
+        if hit: return hit
+def part(id, name, **kw):
+    props = {"bare": True, "code": True}
+    if name: props["part"] = name
+    return {"id": id, "type": "block", "hidden": True, "background": "background", **kw,
+            "content": {"mod": "files-plus", "props": props}}
+line = {"width": 1, "color": "border"}
+sheet = find(layout, "sheet")
+agent = find(layout, "code-agent")
+if agent:  # the first version's left column (the focused agent's terminal) becomes the chat
+    row = find(layout, "code-row")
+    row["children"] = [part("code-chat", "chat", size={"px": 420}, min=260) if c.get("id") == "code-agent" else c for c in row["children"]]
+if sheet and not find(layout, "code-explorer"):
+    kids = sheet["children"]
+    i = next(n for n, c in enumerate(kids) if c.get("id") in ("main", "sheet-work"))
+    main = kids[i] if kids[i]["id"] == "main" else find(kids[i], "main")
+    kids[i] = {"id": "sheet-work", "type": "column", "divider": line, "children": [
+        {"id": "code-row", "type": "row", "divider": line, "children": [
+            part("code-chat", "chat", size={"px": 420}, min=260),
+            {"id": "code-center", "type": "column", "divider": line, "children": [
+                part("code", None, size={"weight": 3}, min=160),
+                main]},
+            part("code-explorer", "explorer", size={"px": 300}, min=180)]},
+        part("code-status", "status", size={"px": 24})]}
 json.dump(layout, open(path, "w"), indent=2)
 EOF
 herdr-app do layout.switch '{"name":"main-focus"}' >/dev/null
