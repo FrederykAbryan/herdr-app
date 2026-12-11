@@ -79,8 +79,14 @@ cp "$src/pane-grid/main.js" "$src/pane-grid/mod.json" "$home/mods/pane-grid/"
 mkdir -p "$home/mods/diff-view"
 cp "$src"/diff-view/* "$home/mods/diff-view/"
 
+# The graph itself (graph.js) is also the code editor's Git Graph tab (files-plus imports it): it goes
+# into both under a name that follows its content, as the chat does below.
+graph=graph-$(cksum < "$src/git-graph/graph.js" | cut -d' ' -f1).js
 mkdir -p "$home/mods/git-graph"
-cp "$src"/git-graph/* "$home/mods/git-graph/"
+rm -f "$home/mods/git-graph/graph.js" "$home/mods/git-graph"/graph-*.js
+for f in "$src"/git-graph/*; do [ "$(basename "$f")" = graph.js ] || cp "$f" "$home/mods/git-graph/"; done
+cp "$src/git-graph/graph.js" "$home/mods/git-graph/$graph"
+sed -i "s|\"./graph.js\"|\"./$graph\"|" "$home/mods/git-graph/main.js"
 
 clone workspace-status workspace-status-plus
 sed 's|^const SELF = "workspace-status";|const SELF = "workspace-status-plus";|' "$src/workspace-status/main.js" > "$home/mods/workspace-status-plus/main.js"
@@ -92,9 +98,10 @@ clone files files-plus
 # A running Herdr keeps an imported module it has loaded, even after the file changes, so the
 # chat goes in under a name that follows its content: a new chat.js is a new file, loaded at once.
 chat=chat-$(cksum < "$src/files/chat.js" | cut -d' ' -f1).js
-rm -f "$home/mods/files-plus/chat.js" "$home/mods/files-plus"/chat-*.js
+rm -f "$home/mods/files-plus/chat.js" "$home/mods/files-plus"/chat-*.js "$home/mods/files-plus/graph.js" "$home/mods/files-plus"/graph-*.js
 cp "$src/files/chat.js" "$home/mods/files-plus/$chat"
-sed -e 's|mods/files/|mods/files-plus/|g' -e 's|^const FT = "mods/files";|const FT = "mods/files-plus";|' -e "s|\"./chat.js\"|\"./$chat\"|" "$src/files/main.js" > "$home/mods/files-plus/main.js"
+cp -L "$src/git-graph/graph.js" "$home/mods/files-plus/$graph"
+sed -e 's|mods/files/|mods/files-plus/|g' -e 's|^const FT = "mods/files";|const FT = "mods/files-plus";|' -e "s|\"./chat.js\"|\"./$chat\"|" -e "s|\"./graph.js\"|\"./$graph\"|" "$src/files/main.js" > "$home/mods/files-plus/main.js"
 cp "$src"/files/*.svg "$src/files/filetypes.js" "$src/files/icon-map.js" "$home/mods/files-plus/"
 rm -rf "$home/mods/files-plus/mi" "$home/mods/files-plus"/ft-*.svg
 cp -r "$src/files/mi" "$home/mods/files-plus/"
