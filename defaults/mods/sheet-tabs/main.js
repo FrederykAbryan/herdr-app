@@ -28,6 +28,25 @@ function toggleFullscreen() {
   }
 }
 
+// Code: the Files mod's code editor mode (a Cursor-like editor over the panes). A shown Files
+// panel enters it itself, so the editor opens the file it had open; otherwise this does what
+// its setCodeMode does on entering (mods/files: keep the two in step). Leaving is the editor's.
+const CODE = "files.code", ENTER = "files.code.enter";
+const CODE_HIDE = ["sidebar", "tabs", "panel"];
+const CODE_PARTS = ["code-chat", "code", "code-explorer", "code-status"];
+function enterCode(root) {
+  const panel = findNode(root, "panel"), body = findNode(root, "panel-body");
+  if (panel && !panel.hidden && body?.active === "files") { setShared(ENTER, { at: Date.now() }); return; }
+  if (shared(CODE) || !findNode(root, "code")) return;
+  const saved = Object.fromEntries(CODE_HIDE.map((id) => [id, Boolean(findNode(root, id)) && !findNode(root, id).hidden]));
+  saved.maximized = Boolean(window()?.maximized); saved.at = Date.now(); saved.handoff = null;
+  setShared(CODE, saved);
+  for (const id of CODE_HIDE) if (saved[id]) run("layout.hide", { id });
+  for (const id of CODE_PARTS) if (findNode(root, id)) run("layout.show", { id });
+  if (findNode(root, "main")?.hidden) run("layout.show", { id: "main" });
+  if (!saved.maximized) run("window.maximize");
+}
+
 // Waits (up to `ms`) until `done()` holds; panes() is live data, so it changes while we wait.
 async function until(done, ms = 3000) {
   for (let waited = 0; waited < ms && !done(); waited += 100) await exec("sleep", ["0.1"]);
@@ -298,8 +317,9 @@ export default class Tabs extends View {
     const extras = compact ? 0 : 2 * 28 + 8 + (cmd ? 150 : 0);
     const tabRoom = rowWidth - left - right - restore - captionWidth - 28 - extras;
     // Keep room for the active tab before giving any of it to the panels.
-    const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0);
-    const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes").length * 32;
+    const canCode = Boolean(findNode(root, "code"));
+    const panelWidths = (canCode ? 64 : 0) + (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0);
+    const iconWidths = (canCode ? 1 : 0) * 32 + enabled.filter(panel => panel === "files" || panel === "changes").length * 32;
     const panelLabels = tabRoom >= 110 + panelWidths;
     const panelIcons = panelLabels || tabRoom >= 110 + iconWidths;
     const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
@@ -318,7 +338,9 @@ export default class Tabs extends View {
     const foot = side => svg(`mods/sheet-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
     this.faces = [];
     const item = (c, i) => {
-      const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
+      // The tab speaks for its focused pane, else its agent, else its first pane.
+      const mine = allPanes.filter(p => p.tab === c.id);
+      const lead = mine.find(p => p.focused) ?? mine.find(p => p.program?.agent) ?? mine[0];
       const program = lead?.program;
       const name = label(c, lead);
       const programSheet = c.active && sheetColor;
@@ -418,6 +440,11 @@ export default class Tabs extends View {
           .child(button("pane-grid", svg("mods/sheet-tabs/scm-layout.svg").size(15), "Split into a grid", () => openOverlay({ mod: "pane-grid", kind: "popup", width: 392, height: 360 })))
           .child(button("fullscreen", svg(`mods/sheet-tabs/scm-screen-${full ? "normal" : "full"}.svg`).size(15), full ? "Leave full screen" : "Full screen", toggleFullscreen)
             .when(full, e => e.bg(t.selected).text_color(t.foreground))))
+        // Code: the editor takes over the window (its explorer has the way back).
+        .when(panelIcons && canCode, el => el.child(h_flex().id("code-mode").h(28).px(9).gap(6).flex_none().items_center().rounded(7)
+          .accessibility_label("Code editor").tooltip("Code editor").text_size(12.5).text_color(t.muted)
+          .hover(s => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
+          .on_click(() => enterCode(root)).child(svg("mods/sheet-tabs/code.svg").size(14)).when(panelLabels, el => el.child("Code"))))
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
