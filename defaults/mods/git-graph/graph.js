@@ -2,8 +2,9 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, theme, settings, props, closeOverlay, openOverlay } from "herdr";
 
-// A repo's history as a graph, as a dialog over the window. Opened by the Changes panel with
-// props { root, on }. Each row is a commit; lanes are drawn with plain divs (lines and dots).
+// A repo's history as a graph: a dialog over the window (main.js; the Changes panel opens it with
+// props { root, on }), or a tab in the code editor (mods/files), which makes one itself with
+// opts { root, on, embedded } in place of props: no focus grab, no Esc or close of its own. Each row is a commit; lanes are drawn with plain divs (lines and dots).
 // The list draws only the rows on screen and scrolls itself (as the palette does): a
 // v_virtual_list here drew no rows.
 // Click a commit for its message and files; click a file to compare it in mods/diff-view.
@@ -27,6 +28,13 @@ function ago(seconds) {
 }
 
 // Refs as git prints them in %D: "HEAD -> main, origin/main, tag: v1".
+// "4 Dec 2026 14:38", as Cursor's graph shows dates (the runtime ignores locale options).
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function stamp(seconds) {
+  const d = new Date(seconds * 1000);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 function parseRefs(text) {
   if (!text) return [];
   return text.split(", ").filter(Boolean).flatMap((r) => {
@@ -75,12 +83,15 @@ function layout(commits) {
   return { rows, lanes: Math.min(widest, MAX_LANES) };
 }
 
-export default class GitGraph extends View {
+export class GitGraph extends View {
+  // The dialog's props, or the code editor's opts.
+  opt() { return this.opts ?? props() ?? {}; }
+
   init(_props, cx) {
-    this.root = props()?.root;
+    this.root = this.opt().root;
     this.handle = cx.focus_handle();
-    this.handle.focus();
-    cx.timer.after(300, () => this.handle.focus());
+    if (!this.opt().embedded) { this.handle.focus(); cx.timer.after(300, () => this.handle.focus()); }
+    try { this.remotes = localStorage.getItem("remotes") !== "off"; } catch { this.remotes = true; }
     this.limit = PAGE;
     try { this.all = localStorage.getItem("scope") !== "current"; } catch { this.all = true; }
     this.commits = null;
@@ -96,7 +107,7 @@ export default class GitGraph extends View {
   }
 
   git(args) {
-    const { root, on } = props();
+    const { root, on } = this.opt();
     return exec("git", ["--no-pager", "-c", "core.quotepath=off", ...args], { cwd: root, on: on ?? undefined, timeout: 60000 });
   }
 
@@ -104,7 +115,7 @@ export default class GitGraph extends View {
     this.loading = true;
     cx.spawn(async (cx) => {
       try {
-        const scope = this.all ? ["--branches", "--remotes", "--tags", "HEAD"] : ["HEAD"];
+        const scope = this.all ? ["--branches", ...(this.remotes ? ["--remotes"] : []), "--tags", "HEAD"] : ["HEAD"];
         const r = await this.git(["log", ...scope, "--date-order", "-n", String(this.limit + 1),
           `--format=%H${SEP}%P${SEP}%D${SEP}%an${SEP}%ae${SEP}%at${SEP}%s${END}`]);
         if (r.code !== 0) throw new Error(r.stderr.trim() || "git log failed");
@@ -171,7 +182,7 @@ export default class GitGraph extends View {
   // Opens a file of the selected commit in the side-by-side compare, every file of it a step away.
   compare(index) {
     const c = this.commits[this.selected];
-    const { root, on } = props();
+    const { root, on } = this.opt();
     const short = c.hash.slice(0, 7);
     const base = c.parents[0] ?? "none";
     const files = this.details.files.map((f) => ({
@@ -184,7 +195,7 @@ export default class GitGraph extends View {
 
   key(e, cx) {
     const k = e.key;
-    if (k === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); return; }
+    if (k === "escape") { if (!this.opt().embedded) { closeOverlay(props().overlay); cx.stop_propagation(); } return; }
     if (k === "down" || k === "j") this.select((this.selected ?? -1) + 1, cx);
     else if (k === "up" || k === "k") this.select((this.selected ?? 1) - 1, cx);
     else if (k === "pagedown") this.select((this.selected ?? 0) + 20, cx);
@@ -253,8 +264,8 @@ export default class GitGraph extends View {
       .child(h_flex().flex_1().min_w(0).gap(6).items_center()
         .children(c.refs.map((r) => this.badge(r, t)))
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(c.subject || "(no message)")))
+      .child(div().w(128).flex_none().truncate().text_color(t.muted).tooltip(ago(c.at)).child(stamp(c.at)))
       .child(div().w(130).flex_none().truncate().text_color(t.muted).child(c.author))
-      .child(div().w(104).flex_none().truncate().text_color(t.dim).child(ago(c.at)))
       .child(div().w(58).flex_none().font_family(settings().font_family ?? "JetBrains Mono").text_size(11.5).text_color(t.dim).child(c.hash.slice(0, 7)));
   }
 
@@ -294,6 +305,30 @@ export default class GitGraph extends View {
         })))));
   }
 
+  // Remote-tracking branches in "Show All", or only local ones.
+  setRemotes(on, cx) {
+    this.remotes = on;
+    try { localStorage.setItem("remotes", on ? "on" : "off"); } catch {}
+    if (this.all) { this.picked = null; this.details = null; this.limit = PAGE; this.offset = 0; this.load(cx); }
+    cx.notify();
+  }
+
+  fetch(cx) {
+    if (this.fetching) return;
+    const { root, on } = this.opt();
+    this.fetching = true; this.error = null;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("env", ["GIT_TERMINAL_PROMPT=0", "git", "fetch", "--all", "--prune"], { cwd: root, on: on ?? undefined, timeout: 120000 });
+        if (r.code !== 0) this.error = (r.stderr ?? "").trim().split("\n").pop() || "git fetch failed";
+      } catch (e) { this.error = String(e?.message ?? e); }
+      this.fetching = false;
+      this.load(cx);
+      cx.notify();
+    });
+    cx.notify();
+  }
+
   setScope(all, cx) {
     if (this.all === all) return;
     this.all = all;
@@ -331,7 +366,7 @@ export default class GitGraph extends View {
 
   render() {
     const t = theme();
-    const root = props()?.root ?? "";
+    const root = this.opt().root ?? "", embedded = Boolean(this.opt().embedded);
     const colors = this.palette(t);
     const n = this.commits?.length ?? 0;
     const pill = (id, label, on, click) => div().id(id).px(9).h(22).flex().items_center().rounded(5).cursor_pointer().text_size(11.5)
@@ -347,7 +382,7 @@ export default class GitGraph extends View {
       })
       .on_mouse_up("left", (_e, cx) => { if (this.drag) { this.drag = null; cx.notify(); } })
       .size_full().bg(t.background).text_color(t.foreground).text_size(12.5)
-      .child(h_flex().h(44).flex_none().pl(16).pr(10).gap(10).items_center().border_b(1).border_color(t.border).bg(t.chrome)
+      .when(!embedded, (e) => e.child(h_flex().h(44).flex_none().pl(16).pr(10).gap(10).items_center().border_b(1).border_color(t.border).bg(t.chrome)
         .child(icon("graph", 16))
         .child(div().text_size(13.5).font_semibold().child("Git graph"))
         .child(div().min_w(0).truncate().text_color(t.dim).child(root.split("/").pop()))
@@ -358,7 +393,23 @@ export default class GitGraph extends View {
         .when(this.loading, (e) => e.child(svg("mods/workspace-chrome/spinner.svg").size(13).text_color(t.working).spin(900)))
         .child(div().text_size(11).text_color(t.dim).child(`${n}${this.more ? "+" : ""} commits · ↑↓ to move · Esc`))
         .child(button("refresh", "refresh", "Refresh", (cx) => { this.details = null; this.load(cx); }))
-        .child(button("close", "close", "Close", () => closeOverlay(props().overlay))))
+        .child(button("close", "close", "Close", () => closeOverlay(props().overlay)))))
+      // In the code editor, as Cursor's: Branches, remote branches, fetch and refresh.
+      .when(embedded, (e) => e.child(h_flex().h(40).flex_none().px(14).gap(10).items_center().border_b(1).border_color(t.border)
+        .child(div().text_color(t.muted).font_medium().child("Branches:"))
+        .child(h_flex().p(2).gap(2).rounded(7).border_1().border_color(t.border)
+          .child(pill("scope-all", "Show All", this.all, (cx) => this.setScope(true, cx)))
+          .child(pill("scope-head", "Current", !this.all, (cx) => this.setScope(false, cx))))
+        .child(h_flex().id("remotes").gap(6).items_center().cursor_pointer().text_color(this.all ? t.foreground : t.dim)
+          .on_click((_e, cx) => this.setRemotes(!this.remotes, cx))
+          .child(div().size(14).flex().flex_none().items_center().justify_center().rounded(3).border_1().border_color(this.remotes ? t.accent : t.input)
+            .when(this.remotes, (e) => e.bg(t.accent).text_color(t.accent_foreground).child(svg("mods/workspace-chrome/check.svg").size(10))))
+          .child("Show Remote Branches"))
+        .child(div().flex_1())
+        .when(Boolean(this.loading || this.fetching), (e) => e.child(svg("mods/workspace-chrome/spinner.svg").size(13).text_color(t.working).spin(900)))
+        .child(div().text_size(11).text_color(t.dim).child(`${n}${this.more ? "+" : ""} commits`))
+        .child(button("fetch", "cloud", "Fetch from all remotes", (cx) => this.fetch(cx)))
+        .child(button("refresh", "refresh", "Refresh", (cx) => { this.details = null; this.load(cx); }))))
       .when(Boolean(this.error), (e) => e.child(div().px(16).py(10).text_color(t.blocked).child(this.error)))
       // h_flex centers its children, so the list column would be as tall as its content (0 for
       // a virtual list): pin the body to the space left and let the columns fill it.
@@ -367,8 +418,8 @@ export default class GitGraph extends View {
           .child(h_flex().h(26).flex_none().pr(12).gap(10).items_center().border_b(1).border_color(t.border).text_size(11).text_color(t.dim)
             .child(div().pl(8).w(this.graph.lanes * LANE + 12).flex_none().child("Graph"))
             .child(div().flex_1().child("Description"))
+            .child(div().w(128).flex_none().child("Date"))
             .child(div().w(130).flex_none().child("Author"))
-            .child(div().w(104).flex_none().child("Date"))
             .child(div().w(58).flex_none().child("Commit")))
           .child(div().flex_1().min_h(0).w_full().relative()
             .when(this.commits === null, (e) => e.child(h_flex().p(16).gap(8).items_center().text_color(t.dim)

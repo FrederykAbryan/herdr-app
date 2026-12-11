@@ -44,7 +44,8 @@ function menus(p) {
   const check = (on) => (on ? "check" : null);
   return {
     root: [
-      { label: "View & Sort", sub: "view" }, SEP,
+      // noView: the code editor's source control has no tree, sort or diff preview to set.
+      ...(p.noView ? [] : [{ label: "View & Sort", sub: "view" }, SEP]),
       { label: "Pull", run: () => ({ ...git(["pull"]), label: "Pull" }) },
       { label: "Push", run: () => ({ ...sh(PUSH), label: "Push" }) },
       { label: "Clone", steps: [{ ask: "Repository URL to clone" }], run: ([url]) => ({ kind: "clone", url, label: "Clone" }) },
